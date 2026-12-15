@@ -4,7 +4,7 @@ import androidx.compose.runtime.saveable.listSaver
 import com.baidaidai.nativesend.domain.peer.model.Peer
 
 /** Keeps a pending confirmation intact even if its peer leaves discovery during recreation. */
-internal val PeerStateSaver = listSaver<Peer?, Any>(
+val PeerStateSaver = listSaver<Peer?, Any>(
     save = { peer ->
         if (peer == null) {
             emptyList()

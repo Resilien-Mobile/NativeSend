@@ -37,7 +37,7 @@ import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-internal fun HistoryScreen(
+fun HistoryScreen(
     state: AppUiState,
     actions: AppActions,
     clear: () -> Unit,

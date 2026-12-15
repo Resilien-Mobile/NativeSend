@@ -12,7 +12,7 @@ import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-internal fun ReceiveModeSettings(
+fun ReceiveModeSettings(
     state: AppUiState,
     actions: AppActions,
 ) {

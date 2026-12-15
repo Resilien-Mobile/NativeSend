@@ -41,7 +41,7 @@ import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-internal fun ReceiveScreen(
+fun ReceiveScreen(
     state: AppUiState,
     actions: AppActions,
     isExpanded: Boolean = false,

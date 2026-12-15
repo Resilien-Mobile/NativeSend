@@ -34,7 +34,7 @@ import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-internal fun SettingScreen(
+fun SettingScreen(
     state: AppUiState,
     actions: AppActions,
     showDialog: (String) -> Unit,

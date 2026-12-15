@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StatCard(
+fun StatCard(
     value: String,
     label: String,
     modifier: Modifier,

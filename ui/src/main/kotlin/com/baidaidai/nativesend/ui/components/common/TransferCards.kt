@@ -37,7 +37,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun ActiveTransfers(
+fun ActiveTransfers(
     state: AppUiState,
     actions: AppActions,
 ) {
@@ -63,7 +63,7 @@ internal fun ActiveTransfers(
 }
 
 @Composable
-internal fun TransferCard(
+fun TransferCard(
     record: TransferRecord,
     actions: AppActions,
 ) {
@@ -218,7 +218,7 @@ internal fun TransferCard(
     }
 }
 
-internal fun statusLabel(record: TransferRecord): String = when (record.status) {
+fun statusLabel(record: TransferRecord): String = when (record.status) {
     TransferStatus.Waiting -> if (record.direction == Direction.Receive) "等待你的确认" else "等待对方确认"
     TransferStatus.Transferring -> "传输中 · ${(record.progress * 100).toInt()}%"
     TransferStatus.Completed -> "传输完成"

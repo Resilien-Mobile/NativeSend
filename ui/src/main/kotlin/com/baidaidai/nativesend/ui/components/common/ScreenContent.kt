@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 
 /** Each Navigation3 destination owns an independent, saveable scroll position. */
 @Composable
-internal fun ScreenContent(
+fun ScreenContent(
     isExpanded: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {

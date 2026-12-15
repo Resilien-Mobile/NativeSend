@@ -52,7 +52,7 @@ import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-internal fun SendScreen(
+fun SendScreen(
     state: AppUiState,
     actions: AppActions,
     showDialog: (String) -> Unit,

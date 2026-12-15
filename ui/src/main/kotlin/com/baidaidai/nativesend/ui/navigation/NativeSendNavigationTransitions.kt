@@ -8,7 +8,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 
-internal fun nativeSendForwardTransition(): ContentTransform = (
+fun nativeSendForwardTransition(): ContentTransform = (
     slideInHorizontally(animationSpec = tween(durationMillis = 220)) { it / 8 } +
         fadeIn(animationSpec = tween(durationMillis = 180))
     ) togetherWith
@@ -17,7 +17,7 @@ internal fun nativeSendForwardTransition(): ContentTransform = (
             fadeOut(animationSpec = tween(durationMillis = 140))
         )
 
-internal fun nativeSendBackTransition(): ContentTransform = (
+fun nativeSendBackTransition(): ContentTransform = (
     slideInHorizontally(animationSpec = tween(durationMillis = 220)) { -it / 8 } +
         fadeIn(animationSpec = tween(durationMillis = 180))
     ) togetherWith

@@ -11,7 +11,7 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.OutputStream
 
-internal fun safeFileName(name: String): String =
+fun safeFileName(name: String): String =
     name
         .replace(
             '\\',

@@ -24,7 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun PageHeader(
+fun PageHeader(
     title: String,
     subtitle: String,
     icon: ImageVector?,
@@ -56,7 +56,7 @@ internal fun PageHeader(
 }
 
 @Composable
-internal fun SectionHeading(
+fun SectionHeading(
     number: String?,
     title: String,
     trailing: String? = null,
@@ -90,7 +90,7 @@ internal fun SectionHeading(
 }
 
 @Composable
-internal fun StatusPill(
+fun StatusPill(
     online: Boolean,
     label: String,
 ) {
@@ -130,7 +130,7 @@ internal fun StatusPill(
 }
 
 @Composable
-internal fun InfoCard(
+fun InfoCard(
     icon: ImageVector,
     title: String,
     text: String,
@@ -160,7 +160,7 @@ internal fun InfoCard(
 }
 
 @Composable
-internal fun EmptyState(
+fun EmptyState(
     icon: ImageVector,
     title: String,
     text: String,
@@ -189,7 +189,7 @@ internal fun EmptyState(
 }
 
 @Composable
-internal fun IconTile(
+fun IconTile(
     icon: ImageVector,
     color: Color,
     modifier: Modifier,

@@ -38,7 +38,7 @@ flowchart TD
 
 `domain` and `core` have no project dependencies. `domain` uses the Kotlin/JVM plugin and contains no Android or Compose imports. The reference permits `application → data`; NativeSend preserves that Gradle relationship while use cases consume the domain interfaces.
 
-Only app integration tests may add `androidTestImplementation(project(":data"))`. This does not add an app production dependency on data or expose protocol internals as public API.
+Only app integration tests may add `androidTestImplementation(project(":data"))`. This does not add an app production dependency on data.
 
 ## Code organization
 
@@ -99,13 +99,13 @@ The receiver service component is now `com.baidaidai.nativesend.service.receiver
 | Owner | Tests | Reason |
 | --- | --- | --- |
 | `domain/src/test` | Settings opt-in and independent automatic-save policy | Runs on a JVM without Android |
-| `data/src/test` | Protocol safety and chunk decoding | Tests retain access to their own module-internal helpers |
+| `data/src/test` | Protocol safety and chunk decoding | Tests live beside the protocol implementation and internal stream classes |
 | `application/src/test` | Listener/service policy, event notifications and canonical history, including concurrent clear/write | Uses fake domain ports and a controlled coroutine scheduler |
 | `data/src/androidTest` | Receive notification gateway | Uses its test host's notification permission and clears only its own tags |
 | `ui/src/androidTest` | Compose actions, Navigation3 back/scroll and pending-send restoration | Exercises presentation with fake `AppActions`, without a production application container |
 | `app/src/androidTest` | Native HTTPS and automatic receive integration | Uses the real app FileProvider and Android content resolver |
 
-The app integration tests calculate their own certificate digest instead of importing an internal data helper. Library tests use their own target package for Android permission fixtures. Notification intent and MIME helpers remain internal to data.
+The app integration tests calculate their own certificate digest instead of importing a data-layer identity helper. Library tests use their own target package for Android permission fixtures. Notification intent and MIME helpers remain internal to data.
 
 Run the read-only architecture check first:
 

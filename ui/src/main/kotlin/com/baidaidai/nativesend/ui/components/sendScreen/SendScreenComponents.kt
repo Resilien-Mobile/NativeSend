@@ -36,7 +36,7 @@ import com.baidaidai.nativesend.ui.components.common.IconTile
 import com.baidaidai.nativesend.ui.components.common.formatBytes
 
 @Composable
-internal fun PeerCard(
+fun PeerCard(
     peer: Peer,
     canSend: Boolean,
     onClick: () -> Unit,
@@ -108,7 +108,7 @@ internal fun PeerCard(
 }
 
 @Composable
-internal fun PickTile(
+fun PickTile(
     title: String,
     subtitle: String,
     icon: ImageVector,
@@ -151,7 +151,7 @@ internal fun PickTile(
 }
 
 @Composable
-internal fun SelectedFileRow(
+fun SelectedFileRow(
     file: SharedFile,
     remove: () -> Unit,
 ) {

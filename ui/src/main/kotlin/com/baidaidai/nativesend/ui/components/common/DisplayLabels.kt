@@ -3,19 +3,19 @@ package com.baidaidai.nativesend.ui.components.common
 import com.baidaidai.nativesend.domain.setting.model.ThemeMode
 import java.util.Locale
 
-internal fun themeLabel(mode: ThemeMode): String = when (mode) {
+fun themeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.System -> "跟随系统"
     ThemeMode.Light -> "浅色"
     ThemeMode.Dark -> "深色"
 }
 
-internal fun folderLabel(uri: String?): String = uri?.let {
+fun folderLabel(uri: String?): String = uri?.let {
     android.net.Uri.decode(it.substringAfterLast(delimiter = '/'))
         .substringAfter(delimiter = ':')
         .ifBlank { "自选文件夹" }
 } ?: "下载 / NativeSend"
 
-internal fun formatBytes(bytes: Long): String {
+fun formatBytes(bytes: Long): String {
     if (bytes < 0) return "大小未知"
     if (bytes < 1024) return "$bytes B"
     val unit = when {

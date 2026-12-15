@@ -16,7 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 
 @Composable
-internal fun TextInputDialog(
+fun TextInputDialog(
     title: String,
     label: String,
     confirm: String,

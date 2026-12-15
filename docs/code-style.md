@@ -22,6 +22,8 @@ Use four-space indentation, explicit imports and separate lines for independent 
 
 Composable functions use PascalCase. The escaped `navigation.interface` package follows the reference structure and has a narrowly scoped package-name lint exception.
 
+Top-level functions and properties, including extension declarations, omit `internal`. Class members retain their intended visibility; this convention does not change class visibility.
+
 ## UI components
 
 Screens compose reusable controls from `ui.components`. Components reused across features belong in `common` or a focused subpackage such as `common.settings`; feature-specific pieces remain in their feature package. Extract repeated layout and behavior with a clear role. Keep state and callbacks explicit, and avoid wrappers that add no useful boundary.

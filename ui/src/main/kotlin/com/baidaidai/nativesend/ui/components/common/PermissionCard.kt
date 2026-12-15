@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.ui.uistate.AppActions
 
 @Composable
-internal fun PermissionCard(actions: AppActions) {
+fun PermissionCard(actions: AppActions) {
     Surface(
         shape = RoundedCornerShape(size = 22.dp),
         color = MaterialTheme.colorScheme.tertiaryContainer,

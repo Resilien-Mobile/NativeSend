@@ -28,7 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun SettingsGroup(
+fun SettingsGroup(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -47,7 +47,7 @@ internal fun SettingsGroup(
 }
 
 @Composable
-internal fun SettingRow(
+fun SettingRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -93,7 +93,7 @@ internal fun SettingRow(
 }
 
 @Composable
-internal fun SettingSwitch(
+fun SettingSwitch(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -143,7 +143,7 @@ internal fun SettingSwitch(
 }
 
 @Composable
-internal fun SettingDivider() {
+fun SettingDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(
             start = 56.dp,

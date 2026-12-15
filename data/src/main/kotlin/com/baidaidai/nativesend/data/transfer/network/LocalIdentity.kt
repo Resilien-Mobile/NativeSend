@@ -102,10 +102,10 @@ internal class LocalIdentity(
     }
 }
 
-internal fun certificateFingerprint(certificate: java.security.cert.Certificate): String =
+fun certificateFingerprint(certificate: java.security.cert.Certificate): String =
     MessageDigest.getInstance("SHA-256").digest(certificate.encoded).joinToString("") { "%02x".format(it) }
 
-internal fun normalizedFingerprint(value: String): String =
+fun normalizedFingerprint(value: String): String =
     value
         .replace(
             ":",

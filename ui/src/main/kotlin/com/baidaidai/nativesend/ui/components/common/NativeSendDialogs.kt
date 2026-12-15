@@ -39,7 +39,7 @@ import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-internal fun NativeSendDialogs(
+fun NativeSendDialogs(
     state: AppUiState,
     actions: AppActions,
     dialog: String?,
