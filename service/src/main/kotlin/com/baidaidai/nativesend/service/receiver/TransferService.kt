@@ -1,0 +1,200 @@
+package com.baidaidai.nativesend.service.receiver
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.baidaidai.nativesend.application.runtime.HasNetworkPermissionUseCase
+import com.baidaidai.nativesend.application.runtime.ReportForegroundServiceFailureUseCase
+import com.baidaidai.nativesend.application.runtime.SyncForegroundServiceStateUseCase
+import com.baidaidai.nativesend.application.runtime.SyncNetworkPermissionUseCase
+import com.baidaidai.nativesend.application.setting.GetSettingsUseCase
+import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledUseCase
+import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
+import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
+import com.baidaidai.nativesend.service.R
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/** Android service entry point; listener ownership and persistent policy stay in application. */
+@AndroidEntryPoint
+class TransferService : Service() {
+    @Inject lateinit var observeTransferState: ObserveTransferStateUseCase
+
+    @Inject lateinit var syncForegroundServiceState: SyncForegroundServiceStateUseCase
+
+    @Inject lateinit var syncNetworkPermission: SyncNetworkPermissionUseCase
+
+    @Inject lateinit var getSettings: GetSettingsUseCase
+
+    @Inject lateinit var setForegroundServiceEnabled: SetForegroundServiceEnabledUseCase
+
+    @Inject lateinit var hasNetworkPermission: HasNetworkPermissionUseCase
+
+    @Inject lateinit var reportForegroundServiceFailure: ReportForegroundServiceFailureUseCase
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var starter: Job? = null
+    private var isStopping = false
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(
+                CHANNEL,
+                "前台接收服务",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "持续运行局域网接收端，自动接收并保存文件"
+                setShowBadge(false)
+            },
+        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                ID,
+                createNotification(message = "接收服务正在启动 · 收到文件后自动保存"),
+                if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
+            )
+            syncForegroundServiceState(isRunning = true)
+        } catch (error: Exception) {
+            isStopping = true
+            reportForegroundServiceFailure(error = error)
+            stopSelf()
+            return
+        }
+        serviceScope.launch {
+            var lastText: String? = null
+            var lastPostedAt = 0L
+            observeTransferState().collect { state ->
+                val active =
+                    state.transfers.filter {
+                        it.status == TransferStatus.Transferring
+                    }
+                val errorMessage = state.error
+                val message =
+                    when {
+                        active.isNotEmpty() -> "正在传输 ${active.size} 个文件 · ${active.sumOf {
+                            it.transferredBytes
+                        } / 1024} KB"
+                        errorMessage != null -> errorMessage
+                        state.isRunning -> "服务端运行中 · 收到文件直接保存 · ${state.localIp}"
+                        else -> "接收服务正在启动 · 收到文件后自动保存"
+                    }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (message != lastText && (active.isEmpty() || now - lastPostedAt >= 1_000)) {
+                    getSystemService(NotificationManager::class.java).notify(
+                        ID,
+                        createNotification(message = message),
+                    )
+                    lastText = message
+                    lastPostedAt = now
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
+        if (intent?.action == STOP) {
+            isStopping = true
+            starter?.cancel()
+            starter =
+                serviceScope.launch {
+                    setForegroundServiceEnabled(isEnabled = false)
+                    stopSelf()
+                }
+            return START_NOT_STICKY
+        }
+        if (isStopping) return START_NOT_STICKY
+        if (starter?.isActive != true) {
+            starter =
+                serviceScope.launch {
+                    val settings = getSettings()
+                    if (!settings.isForegroundServiceEnabled || !hasNetworkPermission()) {
+                        stopSelf()
+                    } else {
+                        syncNetworkPermission(isGranted = true)
+                    }
+                }
+        }
+        return START_STICKY
+    }
+
+    private fun createNotification(message: String): Notification {
+        val launch =
+            packageManager.getLaunchIntentForPackage(packageName)
+                ?: Intent().setClassName(
+                    packageName,
+                    "$packageName.MainActivity",
+                )
+        val open =
+            PendingIntent.getActivity(
+                this,
+                0,
+                launch,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        val stop =
+            PendingIntent.getService(
+                this,
+                1,
+                Intent(
+                    this,
+                    TransferService::class.java,
+                ).setAction(STOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        return NotificationCompat
+            .Builder(
+                this,
+                CHANNEL,
+            ).setSmallIcon(R.drawable.ic_service_notification)
+            .setContentTitle("NativeSend · 前台接收服务")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(
+                0,
+                "停止服务",
+                stop,
+            ).build()
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        ServiceCompat.stopForeground(
+            this,
+            ServiceCompat.STOP_FOREGROUND_REMOVE,
+        )
+        syncForegroundServiceState(isRunning = false)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL = "local_transfer"
+        private const val ID = 53317
+        private const val STOP = "com.baidaidai.nativesend.STOP_SERVER"
+    }
+}
