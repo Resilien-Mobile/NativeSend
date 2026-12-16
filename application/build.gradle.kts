@@ -17,6 +17,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.kotlin.result)
     implementation(project(":domain"))
     implementation(project(":data"))
     implementation(project(":core"))

@@ -17,6 +17,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.kotlin.result)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     ksp(libs.kotlin.metadata.jvm)

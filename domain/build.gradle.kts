@@ -11,5 +11,6 @@ java {
     targetCompatibility = JavaVersion.VERSION_11
 }
 dependencies {
+    implementation(libs.kotlin.result)
     implementation(libs.kotlinx.coroutines.core)
 }
