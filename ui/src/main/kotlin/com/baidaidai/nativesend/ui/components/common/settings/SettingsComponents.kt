@@ -1,154 +1,140 @@
 package com.baidaidai.nativesend.ui.components.common.settings
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.baidaidai.nativesend.ui.R
+import com.baidaidai.nativesend.ui.components.common.VerticalSpacer
+import com.baidaidai.nativesend.ui.theme.getExpressiveListItemShape
 
 @Composable
 fun SettingsGroup(
     title: String,
-    content: @Composable ColumnScope.() -> Unit,
+    items: List<@Composable () -> Unit>,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(space = 12.dp)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
             modifier = Modifier.padding(start = 4.dp),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        Surface(
-            shape = RoundedCornerShape(size = 24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        ) { Column(content = content) }
+        VerticalSpacer(height = 12.dp)
+        items.forEachIndexed { index, item ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(
+                        shape = getExpressiveListItemShape(
+                            index = index,
+                            list = items,
+                        ),
+                    ),
+            ) {
+                item()
+            }
+            if (index < items.lastIndex) {
+                VerticalSpacer(height = 2.dp)
+            }
+        }
     }
 }
 
 @Composable
 fun SettingRow(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(
-            horizontal = 18.dp,
-            vertical = 20.dp,
-        ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(space = 16.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(size = 22.dp),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Column(
-            modifier = Modifier.weight(weight = 1f),
-            verticalArrangement = Arrangement.spacedBy(space = 3.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-            )
+    ListItem(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        supportingContent = {
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-            contentDescription = null,
-            modifier = Modifier.size(size = 18.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        },
+        leadingContent = {
+            Icon(
+                painter = painterResource(id = iconRes),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        },
+        trailingContent = {
+            Icon(
+                painter = painterResource(id = R.drawable.material_symbols_arrow_forward),
+                contentDescription = null,
+            )
+        },
+        colors = ListItemDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Text(text = title)
     }
 }
 
 @Composable
 fun SettingSwitch(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     title: String,
     subtitle: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().toggleable(
-            value = checked,
-            enabled = enabled,
-            role = Role.Switch,
-            onValueChange = onChange,
-        ).alpha(alpha = if (enabled) 1f else 0.55f).padding(
-            horizontal = 18.dp,
-            vertical = 16.dp,
+    ListItem(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onChange,
+            )
+            .alpha(alpha = if (enabled) 1f else 0.55f),
+        supportingContent = { Text(text = subtitle) },
+        leadingContent = {
+            Icon(
+                painter = painterResource(id = iconRes),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+            )
+        },
+        colors = ListItemDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(space = 16.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(size = 22.dp),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Column(
-            modifier = Modifier.weight(weight = 1f),
-            verticalArrangement = Arrangement.spacedBy(space = 3.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            enabled = enabled,
-        )
+        Text(text = title)
     }
-}
-
-@Composable
-fun SettingDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(
-            start = 56.dp,
-            end = 18.dp,
-        ),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f),
-    )
 }

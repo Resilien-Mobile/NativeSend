@@ -8,7 +8,7 @@ Use named arguments for project-owned Kotlin functions, domain constructors and 
 
 ```kotlin
 SettingSwitch(
-    icon = Icons.Outlined.Download,
+    iconRes = R.drawable.material_symbols_download,
     title = "允许接收文件",
     subtitle = receiveDescription,
     checked = appSettings.isReceiveEnabled,
