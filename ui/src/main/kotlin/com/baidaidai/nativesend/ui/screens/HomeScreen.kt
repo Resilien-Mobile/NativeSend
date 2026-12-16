@@ -6,22 +6,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Smartphone
-import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,15 +19,19 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.peer.model.Peer
+import com.baidaidai.nativesend.ui.R
 import com.baidaidai.nativesend.ui.components.common.ActiveTransfers
+import com.baidaidai.nativesend.ui.components.common.HorizontalSpacer
 import com.baidaidai.nativesend.ui.components.common.PermissionCard
 import com.baidaidai.nativesend.ui.components.common.RadarGraphic
 import com.baidaidai.nativesend.ui.components.common.ScreenContent
 import com.baidaidai.nativesend.ui.components.common.SectionHeading
+import com.baidaidai.nativesend.ui.components.common.VerticalSpacer
 import com.baidaidai.nativesend.ui.components.common.formatBytes
 import com.baidaidai.nativesend.ui.components.homeScreen.PeerCard
 import com.baidaidai.nativesend.ui.components.homeScreen.PickTile
@@ -72,7 +64,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(space = 6.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Smartphone,
+                    painter = painterResource(id = R.drawable.material_symbols_smartphone),
                     contentDescription = null,
                     modifier = Modifier.size(size = 15.dp),
                     tint = MaterialTheme.colorScheme.primary,
@@ -97,21 +89,21 @@ fun HomeScreen(
                 PickTile(
                     title = "文件",
                     subtitle = "任意格式",
-                    icon = Icons.Outlined.FolderOpen,
+                    iconRes = R.drawable.material_symbols_folder_open,
                     modifier = Modifier.weight(weight = 1f),
                     onClick = appActions::pickFiles,
                 )
                 PickTile(
                     title = "照片",
                     subtitle = "照片与视频",
-                    icon = Icons.Outlined.PhotoLibrary,
+                    iconRes = R.drawable.material_symbols_photo_library,
                     modifier = Modifier.weight(weight = 1f),
                     onClick = appActions::pickMedia,
                 )
                 PickTile(
                     title = "文字",
                     subtitle = "文字与链接",
-                    icon = Icons.Outlined.TextFields,
+                    iconRes = R.drawable.material_symbols_text_fields,
                     modifier = Modifier.weight(weight = 1f),
                     onClick = { showDialog("text") },
                 )
@@ -140,7 +132,7 @@ fun HomeScreen(
                         appUiState.selectedFiles.forEach { sharedFile ->
                             SelectedFileRow(sharedFile = sharedFile) { appActions.removeFile(id = sharedFile.id) }
                         }
-                        Spacer(modifier = Modifier.height(height = 8.dp))
+                        VerticalSpacer(height = 8.dp)
                     }
                 }
             }
@@ -177,12 +169,12 @@ fun HomeScreen(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Outlined.Refresh,
+                            painter = painterResource(id = R.drawable.material_symbols_refresh),
                             contentDescription = null,
                             modifier = Modifier.size(size = 18.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.width(width = 5.dp))
+                    HorizontalSpacer(width = 5.dp)
                     Text(text = if (appUiState.isRefreshing) "搜索中" else "刷新")
                 }
             }
@@ -219,11 +211,11 @@ fun HomeScreen(
                             enabled = appUiState.hasNetworkPermission,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Link,
+                                painter = painterResource(id = R.drawable.material_symbols_link),
                                 contentDescription = null,
                                 modifier = Modifier.size(size = 18.dp),
                             )
-                            Spacer(modifier = Modifier.width(width = 6.dp))
+                            HorizontalSpacer(width = 6.dp)
                             Text(text = "通过 IP 手动连接")
                         }
                     }
@@ -246,11 +238,11 @@ fun HomeScreen(
                 }
                 TextButton(onClick = { showDialog("connect") }) {
                     Icon(
-                        imageVector = Icons.Outlined.Add,
+                        painter = painterResource(id = R.drawable.material_symbols_add),
                         contentDescription = null,
                         modifier = Modifier.size(size = 18.dp),
                     )
-                    Spacer(modifier = Modifier.width(width = 6.dp))
+                    HorizontalSpacer(width = 6.dp)
                     Text(text = "手动连接其他设备")
                 }
             }
@@ -265,7 +257,7 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = Icons.Outlined.Lock,
+                painter = painterResource(id = R.drawable.material_symbols_lock),
                 contentDescription = null,
                 modifier = Modifier.size(size = 13.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,

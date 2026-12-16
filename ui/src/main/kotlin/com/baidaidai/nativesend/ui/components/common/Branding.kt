@@ -7,9 +7,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.NearMe
-import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,7 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.baidaidai.nativesend.ui.R
 
 @Composable
 fun BrandMark(modifier: Modifier) {
@@ -156,7 +155,9 @@ fun RadarGraphic(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = if (active) Icons.Outlined.NearMe else Icons.Outlined.WifiOff,
+                    painter = painterResource(
+                        id = if (active) R.drawable.material_symbols_near_me else R.drawable.material_symbols_wifi_off,
+                    ),
                     contentDescription = null,
                     modifier = Modifier.size(size = 27.dp),
                     tint = MaterialTheme.colorScheme.onPrimary,

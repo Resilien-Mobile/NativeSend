@@ -8,10 +8,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -21,11 +17,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
+import com.baidaidai.nativesend.ui.R
 import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
@@ -71,12 +69,12 @@ fun ActiveTransferCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconTile(
-                    icon = if (transferRecord.direction ==
+                    iconRes = if (transferRecord.direction ==
                         Direction.Send
                     ) {
-                        Icons.Outlined.ArrowUpward
+                        R.drawable.material_symbols_arrow_upward
                     } else {
-                        Icons.Outlined.ArrowDownward
+                        R.drawable.material_symbols_arrow_downward
                     },
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.size(size = 42.dp),
@@ -104,7 +102,7 @@ fun ActiveTransferCard(
                     modifier = Modifier.size(size = 40.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Close,
+                        painter = painterResource(id = R.drawable.material_symbols_close),
                         contentDescription = "取消传输",
                     )
                 }

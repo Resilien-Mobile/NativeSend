@@ -110,7 +110,7 @@ fun NativeSendLayout(
                     FloatingNavigationBarItem(
                         isSelected = currentNavigationKey == nativeSendNavigationKey,
                         label = nativeSendNavigationKey.title,
-                        icon = nativeSendNavigationKey.icon,
+                        iconRes = nativeSendNavigationKey.iconRes,
                         onClick = {
                             if (navigationBackStack.lastOrNull() != nativeSendNavigationKey) {
                                 navigationBackStack.clear()

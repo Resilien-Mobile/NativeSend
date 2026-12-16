@@ -7,9 +7,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -23,11 +20,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.peer.model.Peer
+import com.baidaidai.nativesend.ui.R
 import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
@@ -50,7 +49,7 @@ fun NativeSendDialogs(
             },
             icon = {
                 Icon(
-                    imageVector = Icons.Outlined.Download,
+                    painter = painterResource(id = R.drawable.material_symbols_download),
                     contentDescription = null,
                 )
             },
@@ -104,7 +103,7 @@ fun NativeSendDialogs(
             onDismissRequest = { onSendPeerChange(null) },
             icon = {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                    painter = painterResource(id = R.drawable.material_symbols_send),
                     contentDescription = null,
                 )
             },

@@ -1,24 +1,13 @@
 package com.baidaidai.nativesend.ui.components.homeScreen
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Smartphone
-import androidx.compose.material.icons.outlined.TextFields
-import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -27,12 +16,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import com.baidaidai.nativesend.ui.R
 import com.baidaidai.nativesend.ui.components.common.IconTile
+import com.baidaidai.nativesend.ui.components.common.VerticalSpacer
 import com.baidaidai.nativesend.ui.components.common.formatBytes
 
 @Composable
@@ -53,12 +44,12 @@ fun PeerCard(
             horizontalArrangement = Arrangement.spacedBy(space = 14.dp),
         ) {
             IconTile(
-                icon = if (peer.deviceType == "desktop" ||
+                iconRes = if (peer.deviceType == "desktop" ||
                     peer.deviceType == "server"
                 ) {
-                    Icons.Outlined.Computer
+                    R.drawable.material_symbols_computer
                 } else {
-                    Icons.Outlined.Smartphone
+                    R.drawable.material_symbols_smartphone
                 },
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(size = 52.dp),
@@ -85,7 +76,13 @@ fun PeerCard(
                     horizontalArrangement = Arrangement.spacedBy(space = 4.dp),
                 ) {
                     Icon(
-                        imageVector = if (peer.protocol == "https") Icons.Outlined.Lock else Icons.Outlined.Wifi,
+                        painter = painterResource(
+                            id = if (peer.protocol == "https") {
+                                R.drawable.material_symbols_lock
+                            } else {
+                                R.drawable.material_symbols_wifi
+                            },
+                        ),
                         contentDescription = null,
                         modifier = Modifier.size(size = 11.dp),
                         tint = MaterialTheme.colorScheme.primary,
@@ -98,7 +95,7 @@ fun PeerCard(
                 }
             }
             Icon(
-                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                painter = painterResource(id = R.drawable.material_symbols_arrow_forward),
                 contentDescription = if (canSend) "发送到 ${peer.alias}" else "先选择分享内容",
                 modifier = Modifier.size(size = 22.dp),
                 tint = MaterialTheme.colorScheme.primary,
@@ -111,7 +108,7 @@ fun PeerCard(
 fun PickTile(
     title: String,
     subtitle: String,
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -130,12 +127,12 @@ fun PickTile(
             verticalArrangement = Arrangement.spacedBy(space = 7.dp),
         ) {
             Icon(
-                imageVector = icon,
+                painter = painterResource(id = iconRes),
                 contentDescription = null,
                 modifier = Modifier.size(size = 28.dp),
                 tint = MaterialTheme.colorScheme.primary,
             )
-            Spacer(modifier = Modifier.height(height = 3.dp))
+            VerticalSpacer(height = 3.dp)
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
@@ -166,15 +163,15 @@ fun SelectedFileRow(
         horizontalArrangement = Arrangement.spacedBy(space = 12.dp),
     ) {
         Icon(
-            imageVector = if (sharedFile.text !=
-                null
-            ) {
-                Icons.Outlined.TextFields
-            } else if (sharedFile.mimeType.startsWith(prefix = "image/")) {
-                Icons.Outlined.PhotoLibrary
-            } else {
-                Icons.AutoMirrored.Outlined.InsertDriveFile
-            },
+            painter = painterResource(
+                id = if (sharedFile.text != null) {
+                    R.drawable.material_symbols_text_fields
+                } else if (sharedFile.mimeType.startsWith(prefix = "image/")) {
+                    R.drawable.material_symbols_photo_library
+                } else {
+                    R.drawable.material_symbols_insert_drive_file
+                },
+            ),
             contentDescription = null,
             modifier = Modifier.size(size = 22.dp),
             tint = MaterialTheme.colorScheme.primary,
@@ -197,7 +194,7 @@ fun SelectedFileRow(
             modifier = Modifier.size(size = 40.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.Close,
+                painter = painterResource(id = R.drawable.material_symbols_close),
                 contentDescription = "移除 ${sharedFile.name}",
                 modifier = Modifier.size(size = 18.dp),
             )

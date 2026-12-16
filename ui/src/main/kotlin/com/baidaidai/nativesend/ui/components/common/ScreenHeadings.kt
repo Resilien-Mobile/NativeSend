@@ -1,5 +1,6 @@
 package com.baidaidai.nativesend.ui.components.common
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
@@ -97,7 +98,7 @@ fun StatusPill(
 
 @Composable
 fun IconTile(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     color: Color,
     modifier: Modifier,
 ) {
@@ -108,7 +109,7 @@ fun IconTile(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = icon,
+                painter = painterResource(id = iconRes),
                 contentDescription = null,
                 modifier = Modifier.size(size = 24.dp),
                 tint = MaterialTheme.colorScheme.primary,

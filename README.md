@@ -88,11 +88,15 @@ service/         显式开启的 connectedDevice 前台接收服务
 
 Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调用逐参数换行；IDE 规则由根目录 `.editorconfig` 配置。UI 仅保留 `HomeScreen` 和设置页面。`HomeScreenNecessaryComponents` 与设置页的 `NecessaryComponents` 集中提供对应功能组件，通用设置控件位于 `ui.components.common.settings`。
 
+设置行使用 Material 3 `ListItem` 的标题、说明、图标和尾部控件槽。每个分组按实际项目列表复用 RootLessStore 的 `getExpressiveListItemShape(index, list)`，单项为 16dp 圆角，首末项外侧为 16dp、内侧为 4dp，中间项为 4dp，项间留白 2dp。通用间距复用 `VerticalSpacer` 与 `HorizontalSpacer`；开关项由整行处理一次切换，尾部 `Switch` 不重复绑定事件。
+
+24 个通用图标使用用户提供的 SVG 转换为本地 VectorDrawable，位于 `ui/src/main/res/drawable/material_symbols_*.xml`，命名与 RootLessStore 一致。组件通过 `@DrawableRes iconRes` 和 `painterResource` 加载，继续由 Material 主题着色；前进箭头、发送和普通文件图标保留 RTL 自动镜像。项目不再依赖 `material-icons-extended`。
+
 UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewModel` 通过 `appUiState` 和 `uiEffects` 暴露状态与事件，并注入 UseCase。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期，并提供在途传输状态。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、悬浮底部导航和 Material 3 `Scaffold`，页面使用普通单栏布局。底栏移植自 SuKisu Nova 的常规 Material 实现，封装为无状态的 `FloatingNavigationBar` / `FloatingNavigationBarItem`，继续使用现有 Material 3 依赖。选中项展开图标与文字，未选中项仅显示图标；安全区和留白位于胶囊背景之外。Layout 将 Scaffold 的 `contentPadding` 传给各 Screen，由 `ScreenContent` 管理页面内边距：顶部和左右安全区约束滚动视口，底部栏高度与原有留白加入可滚动内容，使内容能经过胶囊背后，末项仍可完整滚到栏上方；Snackbar 继续由 Scaffold 避开底栏。来源和许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 
-导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。中控和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
+导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `iconRes` 显示信息，无需转换枚举。中控和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
 
 两个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。
 
