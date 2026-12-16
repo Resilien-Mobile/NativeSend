@@ -24,7 +24,7 @@ import com.baidaidai.nativesend.ui.components.common.settings.SettingDivider
 import com.baidaidai.nativesend.ui.components.common.settings.SettingRow
 import com.baidaidai.nativesend.ui.components.common.settings.SettingSwitch
 import com.baidaidai.nativesend.ui.components.common.settings.SettingsGroup
-import com.baidaidai.nativesend.ui.components.receiveScreen.ReceiveModeSettings
+import com.baidaidai.nativesend.ui.components.settingScreen.ReceiveModeSettings
 import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 

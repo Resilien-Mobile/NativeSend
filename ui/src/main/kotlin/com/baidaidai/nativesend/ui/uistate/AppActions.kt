@@ -21,7 +21,6 @@ interface AppActions {
         accept: Boolean,
     )
     fun cancelTransfer(id: String)
-    fun clearHistory()
     fun updateAlias(alias: String)
     fun updateTheme(mode: ThemeMode)
     fun updateDynamicColors(enabled: Boolean)
@@ -33,9 +32,5 @@ interface AppActions {
     fun chooseSaveFolder()
     fun updatePort(port: Int)
     fun dismissMessage()
-    fun openFile(
-        uri: String,
-        mimeType: String,
-    )
     fun requestNetworkPermission()
 }

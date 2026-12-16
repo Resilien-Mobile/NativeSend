@@ -5,8 +5,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -33,21 +33,15 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.ui.components.common.NativeSendDialogs
-import com.baidaidai.nativesend.ui.components.historyScreen.HistoryScreenNecessaryComponents
-import com.baidaidai.nativesend.ui.components.receiveScreen.ReceiveScreenNecessaryComponents
-import com.baidaidai.nativesend.ui.components.sendScreen.SendScreenNecessaryComponents
+import com.baidaidai.nativesend.ui.components.homeScreen.HomeScreenNecessaryComponents
 import com.baidaidai.nativesend.ui.components.settingScreen.SettingScreenNecessaryComponents
 import com.baidaidai.nativesend.ui.model.NativeSendViewModel
 import com.baidaidai.nativesend.ui.navigation.`interface`.NativeSendNavigationKey
-import com.baidaidai.nativesend.ui.navigation.model.HistoryScreenKey
-import com.baidaidai.nativesend.ui.navigation.model.ReceiveScreenKey
-import com.baidaidai.nativesend.ui.navigation.model.SendScreenKey
+import com.baidaidai.nativesend.ui.navigation.model.HomeScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SettingScreenKey
 import com.baidaidai.nativesend.ui.navigation.nativeSendBackTransition
 import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
-import com.baidaidai.nativesend.ui.screens.HistoryScreen
-import com.baidaidai.nativesend.ui.screens.ReceiveScreen
-import com.baidaidai.nativesend.ui.screens.SendScreen
+import com.baidaidai.nativesend.ui.screens.HomeScreen
 import com.baidaidai.nativesend.ui.screens.SettingScreen
 import com.baidaidai.nativesend.ui.uistate.PeerStateSaver
 
@@ -66,12 +60,10 @@ fun NativeSendLayout(
     var selectedSendPeer by rememberSaveable(stateSaver = PeerStateSaver) { mutableStateOf<Peer?>(value = null) }
 
     // 导航状态
-    val navigationBackStack = rememberNavBackStack(SendScreenKey)
+    val navigationBackStack = rememberNavBackStack(HomeScreenKey)
     val currentNavigationKey = navigationBackStack.lastOrNull()
     val bottomNavigationKeys = listOf(
-        SendScreenKey,
-        ReceiveScreenKey,
-        HistoryScreenKey,
+        HomeScreenKey,
         SettingScreenKey,
     )
 
@@ -107,17 +99,9 @@ fun NativeSendLayout(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             when (currentNavigationKey) {
-                SendScreenKey -> SendScreenNecessaryComponents.SendScreenTopAppBar(
+                HomeScreenKey -> HomeScreenNecessaryComponents.HomeScreenTopAppBar(
                     topAppBarScrollBehavior = topAppBarScrollBehavior,
                     isDeviceOnline = appUiState.transferState.isRunning && appUiState.hasNetworkPermission,
-                )
-                ReceiveScreenKey -> ReceiveScreenNecessaryComponents.ReceiveScreenTopAppBar(
-                    topAppBarScrollBehavior = topAppBarScrollBehavior,
-                )
-                HistoryScreenKey -> HistoryScreenNecessaryComponents.HistoryScreenTopAppBar(
-                    topAppBarScrollBehavior = topAppBarScrollBehavior,
-                    isClearHistoryEnabled = appUiState.history.isNotEmpty(),
-                    onClearHistoryClick = { activeDialog = "clearHistory" },
                 )
                 SettingScreenKey -> SettingScreenNecessaryComponents.SettingScreenTopAppBar(
                     topAppBarScrollBehavior = topAppBarScrollBehavior,
@@ -159,24 +143,12 @@ fun NativeSendLayout(
                 popTransitionSpec = { nativeSendBackTransition() },
                 predictivePopTransitionSpec = { nativeSendBackTransition() },
                 entryProvider = entryProvider {
-                    entry<SendScreenKey> {
-                        SendScreen(
+                    entry<HomeScreenKey> {
+                        HomeScreen(
                             appUiState = appUiState,
                             appActions = nativeSendViewModel,
                             showDialog = { activeDialog = it },
                             selectPeer = { selectedSendPeer = it },
-                        )
-                    }
-                    entry<ReceiveScreenKey> {
-                        ReceiveScreen(
-                            appUiState = appUiState,
-                            appActions = nativeSendViewModel,
-                        )
-                    }
-                    entry<HistoryScreenKey> {
-                        HistoryScreen(
-                            appUiState = appUiState,
-                            appActions = nativeSendViewModel,
                         )
                     }
                     entry<SettingScreenKey> {

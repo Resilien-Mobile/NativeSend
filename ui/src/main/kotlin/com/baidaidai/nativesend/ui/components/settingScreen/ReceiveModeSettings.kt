@@ -1,4 +1,4 @@
-package com.baidaidai.nativesend.ui.components.receiveScreen
+package com.baidaidai.nativesend.ui.components.settingScreen
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FolderOpen

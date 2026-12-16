@@ -200,18 +200,6 @@ fun NativeSendDialogs(
             appActions.updatePort(port = port.toInt())
             onDialogChange(null)
         }
-        "clearHistory" -> AlertDialog(
-            onDismissRequest = { onDialogChange(null) },
-            title = { Text(text = "清空传输记录？") },
-            text = { Text(text = "已接收的文件会保留。正在进行的传输不会被取消。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    appActions.clearHistory()
-                    onDialogChange(null)
-                }) { Text(text = "清空记录") }
-            },
-            dismissButton = { TextButton(onClick = { onDialogChange(null) }) { Text(text = "取消") } },
-        )
         "about" -> AlertDialog(
             onDismissRequest = { onDialogChange(null) },
             icon = { BrandMark(modifier = Modifier.size(size = 48.dp)) },

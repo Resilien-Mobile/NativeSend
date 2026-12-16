@@ -8,8 +8,4 @@ sealed interface UiEffect {
     data object RequestNetworkPermission : UiEffect
     data object EnableForegroundService : UiEffect
     data object EnableReceiveNotifications : UiEffect
-    data class OpenFile(
-        val uri: String,
-        val mimeType: String,
-    ) : UiEffect
 }

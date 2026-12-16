@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.luminance
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -34,7 +33,6 @@ import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.ui.model.NativeSendViewModel
 import com.baidaidai.nativesend.ui.uistate.UiEffect
-import java.io.File
 
 // 管理根布局的系统回调、权限请求和窗口状态。
 @Composable
@@ -224,13 +222,6 @@ fun NativeSendPlatformEffects(
                         )
                     }
                 }
-                is UiEffect.OpenFile ->
-                    openReceivedFile(
-                        hostActivity = hostActivity,
-                        nativeSendViewModel = nativeSendViewModel,
-                        receivedFileUri = uiEffect.uri,
-                        mimeType = uiEffect.mimeType,
-                    )
             }
         }
     }
@@ -257,41 +248,6 @@ fun NativeSendPlatformEffects(
                 isAppearanceLightNavigationBars = shouldUseDarkSystemBarIcons
             }
     }
-}
-
-// 已接收文件
-private fun openReceivedFile(
-    hostActivity: Activity,
-    nativeSendViewModel: NativeSendViewModel,
-    receivedFileUri: String,
-    mimeType: String,
-) {
-    runCatching {
-        val uri =
-            receivedFileUri.toUri().let { parsed ->
-                if (parsed.scheme == "file") {
-                    FileProvider.getUriForFile(
-                        hostActivity,
-                        "${hostActivity.packageName}.files",
-                        File(requireNotNull(parsed.path)),
-                    )
-                } else {
-                    parsed
-                }
-            }
-        val openIntent =
-            Intent(Intent.ACTION_VIEW)
-                .setDataAndType(
-                    uri,
-                    mimeType,
-                ).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        hostActivity.startActivity(
-            Intent.createChooser(
-                openIntent,
-                "打开文件",
-            ),
-        )
-    }.onFailure { nativeSendViewModel.showMessage(message = "无法打开文件，请确认文件仍存在且已安装支持此格式的应用") }
 }
 
 // 通知设置

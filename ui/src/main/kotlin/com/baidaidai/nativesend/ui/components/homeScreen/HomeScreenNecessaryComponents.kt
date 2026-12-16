@@ -1,4 +1,4 @@
-package com.baidaidai.nativesend.ui.components.sendScreen
+package com.baidaidai.nativesend.ui.components.homeScreen
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,13 +17,13 @@ import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.ui.components.common.BrandMark
 import com.baidaidai.nativesend.ui.components.common.StatusPill
 
-object SendScreenNecessaryComponents {
+object HomeScreenNecessaryComponents {
     @OptIn(
         ExperimentalMaterial3Api::class,
         ExperimentalMaterial3ExpressiveApi::class,
     )
     @Composable
-    fun SendScreenTopAppBar(
+    fun HomeScreenTopAppBar(
         topAppBarScrollBehavior: TopAppBarScrollBehavior,
         isDeviceOnline: Boolean,
     ) {

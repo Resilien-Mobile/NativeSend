@@ -15,9 +15,6 @@ import com.baidaidai.nativesend.application.setting.ObserveSettingsUseCase
 import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledUseCase
 import com.baidaidai.nativesend.application.setting.SyncSettingsUseCase
 import com.baidaidai.nativesend.application.transfer.AbortTransferUseCase
-import com.baidaidai.nativesend.application.transfer.ClearTransferHistoryUseCase
-import com.baidaidai.nativesend.application.transfer.FindReceivedTransferUseCase
-import com.baidaidai.nativesend.application.transfer.ObserveTransferHistoryUseCase
 import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
 import com.baidaidai.nativesend.application.transfer.RefreshPeersUseCase
 import com.baidaidai.nativesend.application.transfer.RegisterPeerUseCase
@@ -49,7 +46,6 @@ import kotlinx.coroutines.launch
 class NativeSendViewModel @Inject constructor(
     observeSettingsUseCase: ObserveSettingsUseCase,
     observeTransferStateUseCase: ObserveTransferStateUseCase,
-    observeTransferHistoryUseCase: ObserveTransferHistoryUseCase,
     observeForegroundServiceStateUseCase: ObserveForegroundServiceStateUseCase,
     observeRuntimeErrorUseCase: ObserveRuntimeErrorUseCase,
     private val syncSettingsUseCase: SyncSettingsUseCase,
@@ -59,8 +55,6 @@ class NativeSendViewModel @Inject constructor(
     private val refreshPeersUseCase: RefreshPeersUseCase,
     private val respondToTransferUseCase: RespondToTransferUseCase,
     private val abortTransferUseCase: AbortTransferUseCase,
-    private val clearTransferHistoryUseCase: ClearTransferHistoryUseCase,
-    private val findReceivedTransferUseCase: FindReceivedTransferUseCase,
     private val prepareSharedFilesUseCase: PrepareSharedFilesUseCase,
     private val prepareTextUseCase: PrepareTextUseCase,
     private val syncUiVisibilityUseCase: SyncUiVisibilityUseCase,
@@ -82,12 +76,10 @@ class NativeSendViewModel @Inject constructor(
         flow = localUiState,
         flow2 = observeTransferStateUseCase(),
         flow3 = observeSettingsUseCase(),
-        flow4 = observeTransferHistoryUseCase(),
-    ) { currentAppUiState, transferState, appSettings, history ->
+    ) { currentAppUiState, transferState, appSettings ->
         currentAppUiState.copy(
             transferState = transferState,
             appSettings = appSettings,
-            history = history,
             message = currentAppUiState.message ?: transferState.error,
         )
     }
@@ -112,16 +104,6 @@ class NativeSendViewModel @Inject constructor(
     override fun pickMedia() = postEffect(effect = UiEffect.PickMedia)
     override fun chooseSaveFolder() = postEffect(effect = UiEffect.PickDirectory)
     override fun requestNetworkPermission() = postEffect(effect = UiEffect.RequestNetworkPermission)
-    override fun openFile(
-        uri: String,
-        mimeType: String,
-    ) = postEffect(
-        effect = UiEffect.OpenFile(
-            uri = uri,
-            mimeType = mimeType,
-        ),
-    )
-
     private fun postEffect(effect: UiEffect) {
         viewModelScope.launch { uiEffectChannel.send(element = effect) }
     }
@@ -149,21 +131,6 @@ class NativeSendViewModel @Inject constructor(
             return
         }
         syncSettings { it.copy(isReceiveNotificationEnabled = true) }
-    }
-
-    fun openReceivedTransfer(id: String) {
-        viewModelScope.launch {
-            val record = findReceivedTransferUseCase(id = id)
-            val uri = record?.uri
-            if (record != null && uri != null) {
-                openFile(
-                    uri = uri,
-                    mimeType = record.mimeType,
-                )
-            } else {
-                showMessage(message = "未找到这条接收记录，请在传输记录中查看文件")
-            }
-        }
     }
 
     fun addUris(uris: List<String>) {
@@ -268,19 +235,6 @@ class NativeSendViewModel @Inject constructor(
         isAccepted = accept,
     )
     override fun cancelTransfer(id: String) = abortTransferUseCase(id = id)
-
-    override fun clearHistory() {
-        viewModelScope.launch {
-            try {
-                clearTransferHistoryUseCase()
-                showMessage(message = "传输记录已清空，接收的文件仍保留")
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(message = "清空记录失败：${error.localizedMessage}")
-            }
-        }
-    }
 
     private fun syncSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {

@@ -41,14 +41,14 @@ import com.baidaidai.nativesend.ui.components.common.RadarGraphic
 import com.baidaidai.nativesend.ui.components.common.ScreenContent
 import com.baidaidai.nativesend.ui.components.common.SectionHeading
 import com.baidaidai.nativesend.ui.components.common.formatBytes
-import com.baidaidai.nativesend.ui.components.sendScreen.PeerCard
-import com.baidaidai.nativesend.ui.components.sendScreen.PickTile
-import com.baidaidai.nativesend.ui.components.sendScreen.SelectedFileRow
+import com.baidaidai.nativesend.ui.components.homeScreen.PeerCard
+import com.baidaidai.nativesend.ui.components.homeScreen.PickTile
+import com.baidaidai.nativesend.ui.components.homeScreen.SelectedFileRow
 import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
-fun SendScreen(
+fun HomeScreen(
     appUiState: AppUiState,
     appActions: AppActions,
     showDialog: (String) -> Unit,

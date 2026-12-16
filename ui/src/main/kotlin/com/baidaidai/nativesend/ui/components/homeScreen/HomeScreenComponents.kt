@@ -1,4 +1,4 @@
-package com.baidaidai.nativesend.ui.components.sendScreen
+package com.baidaidai.nativesend.ui.components.homeScreen
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
