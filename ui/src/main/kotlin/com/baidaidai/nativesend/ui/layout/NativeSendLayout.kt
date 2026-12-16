@@ -92,7 +92,12 @@ fun NativeSendLayout(
                 bottomNavigationKeys.forEach { nativeSendNavigationKey ->
                     NavigationBarItem(
                         selected = navigationBackStack.lastOrNull() == nativeSendNavigationKey,
-                        onClick = { navigationBackStack.add(nativeSendNavigationKey) },
+                        onClick = {
+                            if (navigationBackStack.lastOrNull() != nativeSendNavigationKey) {
+                                navigationBackStack.clear()
+                                navigationBackStack.add(nativeSendNavigationKey)
+                            }
+                        },
                         icon = {
                             Icon(
                                 imageVector = nativeSendNavigationKey.icon,
