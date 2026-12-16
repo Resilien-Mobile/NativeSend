@@ -9,9 +9,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.setting.model.ThemeMode
-import com.baidaidai.nativesend.domain.transfer.model.Direction
-import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
-import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
@@ -21,12 +18,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
-import org.json.JSONObject
 
 private val Context.nativeSendPreferences by preferencesDataStore("nativesend")
 
-/** The app keeps settings and a bounded transfer ledger locally; no analytics or cloud. */
+/** Keeps app settings locally; no analytics or cloud. */
 @Singleton
 class NativeSendPreferencesDataStore @Inject constructor(
     @ApplicationContext context: Context,
@@ -42,7 +37,6 @@ class NativeSendPreferencesDataStore @Inject constructor(
     private val screenOn = booleanPreferencesKey("screen_on")
     private val directory = stringPreferencesKey("directory")
     private val port = intPreferencesKey("port")
-    private val ledger = stringPreferencesKey("history")
     private val settingsMutex = Mutex()
     private val data =
         store.data.catch { error ->
@@ -71,36 +65,8 @@ class NativeSendPreferencesDataStore @Inject constructor(
                 port = values[port]?.takeIf { it in 1024..65535 } ?: 53317,
             )
         }
-    private val history =
-        data.map { values ->
-            runCatching {
-                val array = JSONArray(values[ledger] ?: "[]")
-                (0 until array.length()).map { index ->
-                    val item = array.getJSONObject(index)
-                    TransferRecord(
-                        id = item.getString("id"),
-                        fileName = item.getString("name"),
-                        peerName = item.getString("peer"),
-                        direction = Direction.valueOf(item.getString("direction")),
-                        totalBytes = item.getLong("total"),
-                        transferredBytes = item.optLong("bytes"),
-                        status = TransferStatus.valueOf(item.getString("status")),
-                        createdAt = item.getLong("created"),
-                        uri = item.optString("uri").takeIf { it.isNotBlank() },
-                        mimeType =
-                        item.optString(
-                            "mime",
-                            "application/octet-stream",
-                        ),
-                        error = item.optString("error").takeIf { it.isNotBlank() },
-                    )
-                }
-            }.getOrDefault(emptyList())
-        }
 
     fun observeSettings() = settings
-
-    fun observeTransfers() = history
 
     suspend fun syncSettings(transform: (AppSettings) -> AppSettings): Unit =
         settingsMutex.withLock {
@@ -119,59 +85,4 @@ class NativeSendPreferencesDataStore @Inject constructor(
             }
             Unit
         }
-
-    suspend fun syncTransfers(records: List<TransferRecord>) {
-        val array = JSONArray()
-        records.sortedByDescending { it.createdAt }.take(300).forEach { item ->
-            array.put(
-                JSONObject().apply {
-                    put(
-                        "id",
-                        item.id,
-                    )
-                    put(
-                        "name",
-                        item.fileName,
-                    )
-                    put(
-                        "peer",
-                        item.peerName,
-                    )
-                    put(
-                        "direction",
-                        item.direction.name,
-                    )
-                    put(
-                        "total",
-                        item.totalBytes,
-                    )
-                    put(
-                        "bytes",
-                        item.transferredBytes,
-                    )
-                    put(
-                        "status",
-                        item.status.name,
-                    )
-                    put(
-                        "created",
-                        item.createdAt,
-                    )
-                    put(
-                        "uri",
-                        item.uri ?: "",
-                    )
-                    put(
-                        "mime",
-                        item.mimeType,
-                    )
-                    put(
-                        "error",
-                        item.error ?: "",
-                    )
-                },
-            )
-        }
-        store.edit { it[ledger] = array.toString() }
-    }
 }

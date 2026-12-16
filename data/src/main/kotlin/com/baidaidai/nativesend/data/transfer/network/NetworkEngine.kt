@@ -1393,7 +1393,7 @@ class NetworkEngine(
                             mimeType = file.mimeType,
                         )
                     updateRecord(id = recordId) { completed }
-                    // This one-shot queue is intentionally independent of replayed state/history.
+                    // This one-shot queue is intentionally independent of replayed transfer state.
                     receivedFileEvents.trySend(completed)
                     json(code = 200)
                 }
