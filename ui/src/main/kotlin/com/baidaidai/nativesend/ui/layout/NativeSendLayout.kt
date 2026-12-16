@@ -30,20 +30,17 @@ import androidx.navigation3.ui.NavDisplay
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.ui.components.common.NativeSendDialogs
 import com.baidaidai.nativesend.ui.model.NativeSendViewModel
+import com.baidaidai.nativesend.ui.navigation.`interface`.NativeSendNavigationKey
 import com.baidaidai.nativesend.ui.navigation.model.HistoryScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.ReceiveScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SendScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SettingScreenKey
-import com.baidaidai.nativesend.ui.navigation.model.icon
-import com.baidaidai.nativesend.ui.navigation.model.title
-import com.baidaidai.nativesend.ui.navigation.model.toNavigationKey
 import com.baidaidai.nativesend.ui.navigation.nativeSendBackTransition
 import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
 import com.baidaidai.nativesend.ui.screens.HistoryScreen
 import com.baidaidai.nativesend.ui.screens.ReceiveScreen
 import com.baidaidai.nativesend.ui.screens.SendScreen
 import com.baidaidai.nativesend.ui.screens.SettingScreen
-import com.baidaidai.nativesend.ui.uistate.AppTab
 import com.baidaidai.nativesend.ui.uistate.PeerStateSaver
 
 // 应用布局统一管理状态、平台集成和导航。
@@ -61,6 +58,12 @@ fun NativeSendLayout(
 
     // 导航状态
     val navigationBackStack = rememberNavBackStack(SendScreenKey)
+    val bottomNavigationKeys = listOf(
+        SendScreenKey,
+        ReceiveScreenKey,
+        HistoryScreenKey,
+        SettingScreenKey,
+    )
 
     // 页面副作用
     LaunchedEffect(key1 = appUiState.message) {
@@ -86,17 +89,17 @@ fun NativeSendLayout(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                AppTab.entries.forEach { appTab ->
+                bottomNavigationKeys.forEach { nativeSendNavigationKey ->
                     NavigationBarItem(
-                        selected = navigationBackStack.lastOrNull() == appTab.toNavigationKey(),
-                        onClick = { navigationBackStack.add(appTab.toNavigationKey()) },
+                        selected = navigationBackStack.lastOrNull() == nativeSendNavigationKey,
+                        onClick = { navigationBackStack.add(nativeSendNavigationKey) },
                         icon = {
                             Icon(
-                                imageVector = appTab.icon,
+                                imageVector = nativeSendNavigationKey.icon,
                                 contentDescription = null,
                             )
                         },
-                        label = { Text(text = appTab.title) },
+                        label = { Text(text = nativeSendNavigationKey.title) },
                     )
                 }
             }
