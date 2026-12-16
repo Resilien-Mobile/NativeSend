@@ -53,7 +53,6 @@ FileGateway
 TransferGateway
 NotificationGateway
 SettingPreferencesRepository
-TransferHistoryRepository
 ```
 
 Do not interchange `Peer` with `Target`, `Member` or `Endpoint` when referring to the same model. File contents, file metadata and transfer records have distinct roles.
@@ -98,9 +97,9 @@ Repository reads that return Flow use `observe`; they are not called `get` or `l
 
 ## Class names
 
-Use cases follow `[Verb][Domain][Qualifier?]UseCase`, for example `ObserveTransferStateUseCase`, `FindReceivedTransferUseCase` and `SyncSettingsUseCase`. Repositories follow `[Domain]Repository`; implementations add `Impl`. Platform operations belong behind `[Domain]Gateway` contracts.
+Use cases follow `[Verb][Domain][Qualifier?]UseCase`, for example `ObserveTransferStateUseCase`, `PrepareSharedFilesUseCase` and `SyncSettingsUseCase`. Repositories follow `[Domain]Repository`; implementations add `Impl`. Platform operations belong behind `[Domain]Gateway` contracts.
 
-Single-object operations do not add `One`. Explicit quantities are useful when they change the meaning, such as deleting all transfer history.
+Single-object operations do not add `One`. Explicit quantities are useful when they change the meaning, such as preparing multiple shared files.
 
 ## Acronyms and booleans
 

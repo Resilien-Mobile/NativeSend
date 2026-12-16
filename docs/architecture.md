@@ -48,12 +48,12 @@ core/di/         shared coroutine scope and dispatcher bindings
 domain/
   peer/model/
   setting/model/, repository/
-  transfer/model/, gateway/, repository/
+  transfer/model/, gateway/
   file/gateway/, notification/gateway/, runtime/gateway/
 data/
   datastore/
   setting/repository/, module/
-  transfer/network/, gateway/, repository/, module/
+  transfer/network/, gateway/, module/
   file/gateway/, module/
   notification/gateway/, module/
   runtime/gateway/, module/
@@ -74,15 +74,15 @@ The Material 3 dependency explicitly uses version `1.5.0` for the public Express
 
 ## Compose entry and Android effects
 
-`MainActivity` initializes the Android host, enables edge-to-edge display and dispatches incoming share and notification intents. Its composition selects the official Material 3 `lightColorScheme()` or `darkColorScheme()` using `isSystemInDarkTheme()` and passes that scheme to `MaterialTheme` around `NativeSendLayout()`. It does not register Compose launchers, collect presentation state or construct navigation and screen content.
+`MainActivity` initializes the Android host, enables edge-to-edge display and dispatches incoming share intents. Its composition selects the official Material 3 `lightColorScheme()` or `darkColorScheme()` using `isSystemInDarkTheme()` and passes that scheme to `MaterialTheme` around `NativeSendLayout()`. It does not register Compose launchers, collect presentation state or construct navigation and screen content.
 
 `ui.layout.NativeSendLayout` is the single layout implementation. Its `nativeSendViewModel` parameter defaults to `viewModel<NativeSendViewModel>()`, using the host Activity's ViewModelStore and Hilt-aware default factory to obtain the same instance used for intent handling. It collects `nativeSendViewModel.appUiState` and owns the Navigation3 back stack, `NavDisplay`, a fixed bottom `NavigationBar` and Material 3 `Scaffold`. Feature screens receive `appUiState` and `appActions` and render ordinary single-column destination content. There is no width-based expanded-layout state, navigation rail, internal theme wrapper, parallel rendering overload or separate navigation scaffold file.
 
-Each feature's `NecessaryComponents` object provides its corresponding `SendScreenTopAppBar`, `ReceiveScreenTopAppBar`, `HistoryScreenTopAppBar` or `SettingScreenTopAppBar`, implemented with the Material 3 Expressive `LargeFlexibleTopAppBar`. `NativeSendLayout` selects the appropriate bar by the current navigation key in `Scaffold.topBar`. Inside `key(currentNavigationKey)`, the layout creates `TopAppBarDefaults.exitUntilCollapsedScrollBehavior()`, connects its `nestedScrollConnection` to the `Scaffold` modifier and passes that same `scrollBehavior` instance to the selected bar. The four bar components only receive and forward the behavior; screen bodies keep their existing vertical scrolling content and do not own app-bar state. Upward scrolling collapses the bar; pulling down after the content reaches the top expands it, with fling and snap behavior. Switching peer root pages creates a fresh expanded state in the new key scope, synchronized with that page's content. The bars retain their page actions. The history clear action lives in `HistoryScreenTopAppBar`, while the layout owns `activeDialog` and the confirmation dialog. Shared controls remain in `components.common`, with shared settings controls in `components.common.settings`; feature components stay with their feature's `NecessaryComponents` object.
+The UI has two destinations: `HomeScreen` and the settings screen. `HomeScreenNecessaryComponents` and the settings feature's `NecessaryComponents` object provide their corresponding top bars, implemented with the Material 3 Expressive `LargeFlexibleTopAppBar`. `NativeSendLayout` selects the appropriate bar by the current navigation key in `Scaffold.topBar`. Inside `key(currentNavigationKey)`, the layout creates `TopAppBarDefaults.exitUntilCollapsedScrollBehavior()`, connects its `nestedScrollConnection` to the `Scaffold` modifier and passes that same `scrollBehavior` instance to the selected bar. Both bar components only receive and forward the behavior; screen bodies keep their existing vertical scrolling content and do not own app-bar state. Upward scrolling collapses the bar; pulling down after the content reaches the top expands it, with fling and snap behavior. Switching peer root pages creates a fresh expanded state in the new key scope, synchronized with that page's content. Shared controls remain in `components.common`, with shared settings controls in `components.common.settings`.
 
-The layout exclusively owns its `NavBackStack`, initialized with `SendScreenKey`. `NativeSendNavigationKey` also declares the bottom-navigation `title` and `icon`; the four serializable destination objects implement them with computed getters rather than serialized backing fields. Bottom navigation uses `List<NativeSendNavigationKey>` directly for display and comparison, without a conversion enum. All four destinations are peer root pages: selecting the current key does nothing; selecting a different key clears the stack and adds that key, leaving only the current destination. The back callback directly invokes `removeLastOrNull()`, and the current destination comes from this stack. Incoming shares add pending send content, and receive-completion notifications attempt to open a file after record lookup; these entry points do not change the navigation stack.
+The layout exclusively owns its `NavBackStack`, initialized with `HomeScreenKey`. `NativeSendNavigationKey` also declares the bottom-navigation `title` and `icon`; the two serializable destination objects implement them with computed getters rather than serialized backing fields. Bottom navigation uses `List<NativeSendNavigationKey>` directly for display and comparison, without a conversion enum. Home and settings are peer root pages: selecting the current key does nothing; selecting a different key clears the stack and adds that key, leaving only the current destination. The back callback directly invokes `removeLastOrNull()`, and the current destination comes from this stack. Incoming shares add pending send content without changing the navigation stack. Receive-completion notifications open the saved file URI directly.
 
-`ui.layout.NativeSendPlatformEffects` receives `nativeSendViewModel` and `appSettings` and collects `nativeSendViewModel.uiEffects` to connect presentation events to Android permission requests, document/media/directory pickers, notification settings, opening received files and window effects. Status-bar and navigation-bar icon appearance is derived from the luminance of the actual `MaterialTheme` colors. Permission-request flags use saveable Compose state. Lifecycle effects synchronize application visibility and permission state with the ViewModel, preserving foreground/background behavior through activity recreation. This helper depends on Android host APIs rather than importing app-module classes.
+`ui.layout.NativeSendPlatformEffects` receives `nativeSendViewModel` and `appSettings` and collects `nativeSendViewModel.uiEffects` to connect presentation events to Android permission requests, document/media/directory pickers, notification settings and window effects. Status-bar and navigation-bar icon appearance is derived from the luminance of the actual `MaterialTheme` colors. Permission-request flags use saveable Compose state. Lifecycle effects synchronize application visibility and permission state with the ViewModel, preserving foreground/background behavior through activity recreation. This helper depends on Android host APIs rather than importing app-module classes.
 
 ## Dependency injection
 
@@ -96,13 +96,13 @@ The composition follows the reference's Hilt path:
 
 The application runtime coordinator owns reconciliation of visibility, network permission, explicit service preference and actual foreground-service state. The foreground service reports its lifecycle through use cases. It does not create a separate network engine or take over the visible application's listener.
 
-Automatic history persistence and clearing share a coroutine mutex. Clearing preserves active transfers and prevents an older pending write from restoring cleared records after a process restart.
+The runtime exposes in-flight transfer progress while Preferences DataStore persists application settings. Opening the app enables normal sending and receiving; explicit automatic-save, foreground-service and receive-notification preferences retain their own roles.
 
-Android gateways do not import app classes. A receive-completion notification uses an explicit host launch component and carries only `received_transfer_id`; the app resolves that identifier against its own completed receive records before attempting to open a file.
+Android gateways do not import app classes. A receive-completion notification uses a `PendingIntent` with the saved file's URI to open it directly, granting the receiving application read access where needed.
 
 ## Compatibility boundaries
 
-The restructuring preserves the application ID `com.baidaidai.nativesend`, API 37 target, API 28 minimum, existing DataStore file `nativesend`, preference key strings, transfer-ledger JSON format, certificate identity file, default Downloads location, FileProvider authority and notification channels.
+The application retains the application ID `com.baidaidai.nativesend`, API 37 target, API 28 minimum, existing DataStore file `nativesend`, settings preference key strings, certificate identity file, default Downloads location, FileProvider authority and notification channels.
 
 Kotlin property renames such as `isAutoSaveEnabled` are not migrations of stored preference names or LocalSend JSON fields. The HTTPS protocol and upload validation continue in `data.transfer.network`.
 

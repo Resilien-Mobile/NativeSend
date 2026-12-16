@@ -12,7 +12,7 @@
 - HTTPS 加密传输，使用本机持久证书及 SHA-256 证书指纹识别设备。
 - 流式读写文件，展示传输进度，支持取消；传输失败会清理未完成的接收文件。
 - 默认保存到 `Download/NativeSend`，也可通过系统目录选择器指定接收位置。
-- 本地保存传输历史及设置，支持打开已接收文件、清除历史、修改设备名及端口。
+- 本地保存设置，支持修改设备名、接收目录及端口。
 - 跟随系统明暗的 Material 3 默认配色、随内容滚动折叠的 Expressive 大标题顶部应用栏、固定底部导航、单栏布局和接收状态通知。
 
 ## 构建与运行
@@ -40,17 +40,17 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 1. 两台设备连接同一 Wi-Fi 或局域网，并打开 NativeSend / LocalSend。
 2. 首次启动按系统提示允许本地网络权限（Android 17+）；开启前台接收服务时可授予通知权限，以显示服务状态和停止按钮。
-3. 在“发送”中选择文件、照片或输入文字，再选择附近设备。
+3. 在 Home 页面选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
 4. 默认在接收设备确认请求；启用自动保存或前台接收服务后，文件会直接保存。传输过程中可查看进度和取消。
-5. 完成后在“历史”中打开接收文件。设置中可以修改接收目录和设备名称。
+5. 文件保存到指定目录，可通过接收完成通知直接打开。设置中可以修改接收目录和设备名称。
 
 发现不到设备时，检查路由器的客户端隔离、防火墙以及两端端口设置。默认 UDP 组播为 `224.0.0.167:53317`，HTTPS 为 TCP `53317`。可使用手动连接指定 `IP:端口`。改变接收端口后，两端需使用匹配的发现配置或手动连接。
 
-默认目录在 Android 10+ 使用 MediaStore Downloads，无需广泛存储权限；Android 9 使用应用外部文件目录，可通过应用历史打开。使用自定义目录时由系统 Storage Access Framework 授予目录访问权。
+默认目录在 Android 10+ 使用 MediaStore Downloads，无需广泛存储权限；Android 9 使用应用外部文件目录，可通过接收完成通知打开。使用自定义目录时由系统 Storage Access Framework 授予目录访问权。
 
 ## 自动保存与前台接收服务
 
-在“设置”或“接收”页面的“接收与后台服务”中控制这两个开关。两项默认均关闭，升级旧版本也不会自动开启前台服务。
+在“设置”页面的“接收与后台服务”中控制这两个开关。两项默认均关闭，升级旧版本也不会自动开启前台服务。
 
 | 模式 | 接收行为 | 应用退到后台 |
 | --- | --- | --- |
@@ -66,11 +66,11 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 ## 接收完成通知
 
-“接收完成通知”位于同一个“接收与后台服务”分组中，默认关闭，与前台服务开关独立。开启后，每个成功保存的新接收项目会分别显示“收到文件”“收到图片”或“收到文本”，同时显示文件名和发送设备。多文件接收会保留各自的通知；点按通知后，应用会校验接收记录 ID，再尝试打开已保存的本机文件。
+“接收完成通知”位于同一个“接收与后台服务”分组中，默认关闭，与前台服务开关独立。开启后，每个成功保存的新接收项目会分别显示“收到文件”“收到图片”或“收到文本”，同时显示文件名和发送设备。多文件接收会保留各自的通知；点按通知会通过文件 URI 直接尝试打开已保存的本机文件。
 
 Android 13+ 需要系统通知权限。拒绝授权后，开关会保持关闭并显示反馈；无法再次弹出授权框或接收通知频道被关闭时，开启操作会引导到对应系统通知设置，返回后具备通知权限才会启用。
 
-完成通知使用独立的 `received_files` 通知频道，默认使用系统提示音并允许振动，具体效果由系统通知频道设置控制。前台服务仍使用安静的低重要性常驻通知。关闭完成通知不会停止接收或关闭前台服务；失败、拒绝、取消、发送出去的文件和重新载入历史记录都不会产生接收完成提示。
+完成通知使用独立的 `received_files` 通知频道，默认使用系统提示音并允许振动，具体效果由系统通知频道设置控制。前台服务仍使用安静的低重要性常驻通知。关闭完成通知不会停止接收或关闭前台服务；失败、拒绝、取消和发送出去的文件都不会产生接收完成提示。
 
 ## 实现结构
 
@@ -86,15 +86,15 @@ service/         显式开启的 connectedDevice 前台接收服务
 
 模块职责与依赖方向对齐本地 RootLessStore，使用 `src/main/kotlin`、领域分包、Repository/Gateway 接口、`Provide*Module` Hilt 绑定及独立 UseCase。参考项目的 `illusioncube` 属于其插件业务，NativeSend 不建立空壳对应模块。完整映射与依赖图见 [架构说明](docs/architecture.md)，参数排版、命名与组件约定见 [代码风格](docs/code-style.md)。
 
-Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调用逐参数换行；IDE 规则由根目录 `.editorconfig` 配置。UI 提取页面容器、可折叠顶部应用栏、传输卡片、权限提示、文字输入弹窗和接收模式组；各页的 `NecessaryComponents` 对象集中提供对应功能组件，跨接收页与设置页复用的设置控件位于 `ui.components.common.settings`。
+Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调用逐参数换行；IDE 规则由根目录 `.editorconfig` 配置。UI 仅保留 `HomeScreen` 和设置页面。`HomeScreenNecessaryComponents` 与设置页的 `NecessaryComponents` 集中提供对应功能组件，通用设置控件位于 `ui.components.common.settings`。
 
-UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewModel` 通过 `appUiState` 和 `uiEffects` 暴露状态与事件，并注入 UseCase。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置和有限长度的传输记录保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
+UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewModel` 通过 `appUiState` 和 `uiEffects` 暴露状态与事件，并注入 UseCase。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期，并提供在途传输状态。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、固定底部 `NavigationBar` 和 Material 3 `Scaffold`，页面使用普通单栏布局。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 
-导航栈由 `NativeSendLayout` 独占，以 `SendScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。四个底部页面均为同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，通知经记录校验后尝试打开文件，这两种入口均不自动切换页面。
+导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。Home 和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
 
-四个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。各页的顶部栏动作保留；历史页清空记录的确认弹窗 `activeDialog` 状态仍由 Layout 管理。
+两个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。
 
 协议实现包括 `info`、`register`、`prepare-upload`、`upload`、`cancel`，接收时校验会话、来源地址、文件 token、长度及可选的 SHA-256 文件校验值。自动保存模式只跳过人工确认，仍保留这些协议校验和失败文件清理。未实现浏览器分享 / Download API，发现报文将 `download` 声明为 `false`。当前不支持断点续传、接收端 PIN 或文件夹递归选择。组播发现受网络环境限制，手动连接可作为补充。
 
