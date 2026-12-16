@@ -6,7 +6,6 @@ import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferState
 
 data class AppUiState(
-    val tab: AppTab = AppTab.Send,
     val transferState: TransferState = TransferState(),
     val selectedFiles: List<SharedFile> = emptyList(),
     val history: List<TransferRecord> = emptyList(),

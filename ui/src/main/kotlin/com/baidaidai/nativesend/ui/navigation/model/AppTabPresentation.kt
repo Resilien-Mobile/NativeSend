@@ -30,10 +30,3 @@ fun AppTab.toNavigationKey(): NativeSendNavigationKey = when (this) {
     AppTab.Settings -> SettingScreenKey
 }
 
-fun NativeSendNavigationKey.toAppTab(): AppTab = when (this) {
-    SendScreenKey -> AppTab.Send
-    ReceiveScreenKey -> AppTab.Receive
-    HistoryScreenKey -> AppTab.History
-    SettingScreenKey -> AppTab.Settings
-    else -> AppTab.Send
-}

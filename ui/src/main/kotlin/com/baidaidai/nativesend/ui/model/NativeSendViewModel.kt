@@ -1,6 +1,5 @@
 package com.baidaidai.nativesend.ui.model
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.baidaidai.nativesend.application.file.PrepareSharedFilesUseCase
@@ -29,7 +28,6 @@ import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.setting.model.ThemeMode
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.ui.uistate.AppActions
-import com.baidaidai.nativesend.ui.uistate.AppTab
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 import com.baidaidai.nativesend.ui.uistate.UiEffect
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,7 +47,6 @@ import kotlinx.coroutines.launch
 // 界面状态和用户操作通过 UseCase 连接业务层。
 @HiltViewModel
 class NativeSendViewModel @Inject constructor(
-    private val savedStateHandle: SavedStateHandle,
     observeSettingsUseCase: ObserveSettingsUseCase,
     observeTransferStateUseCase: ObserveTransferStateUseCase,
     observeTransferHistoryUseCase: ObserveTransferHistoryUseCase,
@@ -74,7 +71,7 @@ class NativeSendViewModel @Inject constructor(
 ) : ViewModel(),
     AppActions {
     // 页面交互状态
-    private val localUiState = MutableStateFlow(value = AppUiState(tab = restoreTab()))
+    private val localUiState = MutableStateFlow(value = AppUiState())
 
     // 一次性界面事件
     private val uiEffectChannel = Channel<UiEffect>(capacity = Channel.BUFFERED)
@@ -111,14 +108,6 @@ class NativeSendViewModel @Inject constructor(
         initialValue = localUiState.value,
     )
 
-    private fun restoreTab(): AppTab = runCatching {
-        AppTab.valueOf(savedStateHandle.get<String>(key = SELECTED_TAB) ?: AppTab.Send.name)
-    }.getOrDefault(defaultValue = AppTab.Send)
-
-    override fun selectTab(appTab: AppTab) {
-        savedStateHandle[SELECTED_TAB] = appTab.name
-        localUiState.update { it.copy(tab = appTab) }
-    }
     override fun pickFiles() = postEffect(effect = UiEffect.PickFiles)
     override fun pickMedia() = postEffect(effect = UiEffect.PickMedia)
     override fun chooseSaveFolder() = postEffect(effect = UiEffect.PickDirectory)
@@ -163,7 +152,6 @@ class NativeSendViewModel @Inject constructor(
     }
 
     fun openReceivedTransfer(id: String) {
-        selectTab(appTab = AppTab.History)
         viewModelScope.launch {
             val record = findReceivedTransferUseCase(id = id)
             val uri = record?.uri
@@ -183,11 +171,9 @@ class NativeSendViewModel @Inject constructor(
             try {
                 val selection = prepareSharedFilesUseCase(uris = uris)
                 selection.errors.firstOrNull()?.let(block = ::showMessage)
-                savedStateHandle[SELECTED_TAB] = AppTab.Send.name
                 localUiState.update { ui ->
                     ui.copy(
                         selectedFiles = (ui.selectedFiles + selection.files).distinctBy { it.uri ?: it.id },
-                        tab = AppTab.Send,
                     )
                 }
             } catch (error: CancellationException) {
@@ -201,11 +187,9 @@ class NativeSendViewModel @Inject constructor(
     override fun addText(text: String) {
         if (text.isBlank()) return
         val file = prepareTextUseCase(text = text)
-        savedStateHandle[SELECTED_TAB] = AppTab.Send.name
         localUiState.update {
             it.copy(
                 selectedFiles = it.selectedFiles + file,
-                tab = AppTab.Send,
             )
         }
     }
@@ -370,9 +354,5 @@ class NativeSendViewModel @Inject constructor(
 
     fun showMessage(message: String) {
         localUiState.update { it.copy(message = message) }
-    }
-
-    private companion object {
-        const val SELECTED_TAB = "selectedTab"
     }
 }

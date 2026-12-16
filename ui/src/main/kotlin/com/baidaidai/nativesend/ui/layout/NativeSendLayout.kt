@@ -30,14 +30,12 @@ import androidx.navigation3.ui.NavDisplay
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.ui.components.common.NativeSendDialogs
 import com.baidaidai.nativesend.ui.model.NativeSendViewModel
-import com.baidaidai.nativesend.ui.navigation.`interface`.NativeSendNavigationKey
 import com.baidaidai.nativesend.ui.navigation.model.HistoryScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.ReceiveScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SendScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SettingScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.icon
 import com.baidaidai.nativesend.ui.navigation.model.title
-import com.baidaidai.nativesend.ui.navigation.model.toAppTab
 import com.baidaidai.nativesend.ui.navigation.model.toNavigationKey
 import com.baidaidai.nativesend.ui.navigation.nativeSendBackTransition
 import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
@@ -62,36 +60,9 @@ fun NativeSendLayout(
     var selectedSendPeer by rememberSaveable(stateSaver = PeerStateSaver) { mutableStateOf<Peer?>(value = null) }
 
     // 导航状态
-    val navigationBackStack = rememberNavBackStack(appUiState.tab.toNavigationKey())
-    val currentDestinationKey = navigationBackStack.lastOrNull() as? NativeSendNavigationKey ?: SendScreenKey
-    val selectedAppTab = currentDestinationKey.toAppTab()
-
-    // 导航操作
-    fun navigateTo(
-        appTab: AppTab,
-    ) {
-        val targetDestinationKey = appTab.toNavigationKey()
-        if (navigationBackStack.lastOrNull() != targetDestinationKey) {
-            navigationBackStack.add(targetDestinationKey)
-        }
-        nativeSendViewModel.selectTab(appTab = appTab)
-    }
-
-    fun navigateBack() {
-        if (navigationBackStack.size > 1) {
-            navigationBackStack.removeLastOrNull()
-            val previousDestinationKey = navigationBackStack.lastOrNull() as? NativeSendNavigationKey ?: SendScreenKey
-            nativeSendViewModel.selectTab(appTab = previousDestinationKey.toAppTab())
-        }
-    }
+    val navigationBackStack = rememberNavBackStack(SendScreenKey)
 
     // 页面副作用
-    LaunchedEffect(key1 = appUiState.tab) {
-        val requestedDestinationKey = appUiState.tab.toNavigationKey()
-        if (navigationBackStack.lastOrNull() != requestedDestinationKey) {
-            navigationBackStack.add(requestedDestinationKey)
-        }
-    }
     LaunchedEffect(key1 = appUiState.message) {
         appUiState.message?.let {
             snackbarHostState.showSnackbar(
@@ -117,8 +88,8 @@ fun NativeSendLayout(
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                 AppTab.entries.forEach { appTab ->
                     NavigationBarItem(
-                        selected = selectedAppTab == appTab,
-                        onClick = { navigateTo(appTab = appTab) },
+                        selected = navigationBackStack.lastOrNull() == appTab.toNavigationKey(),
+                        onClick = { navigationBackStack.add(appTab.toNavigationKey()) },
                         icon = {
                             Icon(
                                 imageVector = appTab.icon,
@@ -131,10 +102,13 @@ fun NativeSendLayout(
             }
         },
     ) { contentPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(paddingValues = contentPadding)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues = contentPadding)
+        ) {
             NavDisplay(
                 backStack = navigationBackStack,
-                onBack = ::navigateBack,
                 transitionSpec = { nativeSendForwardTransition() },
                 popTransitionSpec = { nativeSendBackTransition() },
                 predictivePopTransitionSpec = { nativeSendBackTransition() },

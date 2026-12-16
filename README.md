@@ -64,7 +64,7 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 ## 接收完成通知
 
-“接收完成通知”位于同一个“接收与后台服务”分组中，默认关闭，与前台服务开关独立。开启后，每个成功保存的新接收项目会分别显示“收到文件”“收到图片”或“收到文本”，同时显示文件名和发送设备。多文件接收会保留各自的通知；点按通知会进入对应接收记录并尝试打开已保存的本机文件。
+“接收完成通知”位于同一个“接收与后台服务”分组中，默认关闭，与前台服务开关独立。开启后，每个成功保存的新接收项目会分别显示“收到文件”“收到图片”或“收到文本”，同时显示文件名和发送设备。多文件接收会保留各自的通知；点按通知后，应用会校验接收记录 ID，再尝试打开已保存的本机文件。
 
 Android 13+ 需要系统通知权限。拒绝授权后，开关会保持关闭并显示反馈；无法再次弹出授权框或接收通知频道被关闭时，开启操作会引导到对应系统通知设置，返回后具备通知权限才会启用。
 
@@ -89,6 +89,8 @@ Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调�
 UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewModel` 通过 `appUiState` 和 `uiEffects` 暴露状态与事件，并注入 UseCase。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置和有限长度的传输记录保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、固定底部 `NavigationBar` 和 Material 3 `Scaffold`，页面使用普通单栏布局。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
+
+导航栈由 `NativeSendLayout` 独占，以 `SendScreenKey` 初始化。底部导航直接将目标加入栈，返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，通知经记录校验后尝试打开文件，这两种入口均不自动切换页面。
 
 协议实现包括 `info`、`register`、`prepare-upload`、`upload`、`cancel`，接收时校验会话、来源地址、文件 token、长度及可选的 SHA-256 文件校验值。自动保存模式只跳过人工确认，仍保留这些协议校验和失败文件清理。未实现浏览器分享 / Download API，发现报文将 `download` 声明为 `false`。当前不支持断点续传、接收端 PIN 或文件夹递归选择。组播发现受网络环境限制，手动连接可作为补充。
 
