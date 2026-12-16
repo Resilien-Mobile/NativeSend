@@ -8,6 +8,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data object HomeScreenKey : NativeSendNavigationKey {
-    override val title: String get() = "Home"
+    override val title: String get() = "中控"
     override val icon: ImageVector get() = Icons.Outlined.Home
 }

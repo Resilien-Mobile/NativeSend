@@ -40,7 +40,7 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 1. 两台设备连接同一 Wi-Fi 或局域网，并打开 NativeSend / LocalSend。
 2. 首次启动按系统提示允许本地网络权限（Android 17+）；开启前台接收服务时可授予通知权限，以显示服务状态和停止按钮。
-3. 在 Home 页面选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
+3. 在“中控”页面选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
 4. 默认在接收设备确认请求；启用自动保存或前台接收服务后，文件会直接保存。传输过程中可查看进度和取消。
 5. 文件保存到指定目录，可通过接收完成通知直接打开。设置中可以修改接收目录和设备名称。
 
@@ -92,7 +92,7 @@ UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewMod
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、固定底部 `NavigationBar` 和 Material 3 `Scaffold`，页面使用普通单栏布局。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 
-导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。Home 和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
+导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。中控和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
 
 两个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。
 
