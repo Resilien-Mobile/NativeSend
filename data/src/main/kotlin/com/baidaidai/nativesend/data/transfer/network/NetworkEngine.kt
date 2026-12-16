@@ -73,7 +73,7 @@ class NetworkEngine(
     val receivedFiles = receivedFileEvents.receiveAsFlow()
 
     @Volatile private var settings = AppSettings()
-    private var identity: LocalIdentity? = null
+    @Volatile private var identity: LocalIdentity? = null
     private var server: NanoHTTPD? = null
     private var multicast: MulticastSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -117,7 +117,7 @@ class NetworkEngine(
                 this@NetworkEngine.settings = settings
                 if (server != null) return@synchronized
                 try {
-                    val deviceIdentity = identity ?: LocalIdentity(context = context).also { identity = it }
+                    val deviceIdentity = localIdentity()
                     val listener = ProtocolServer(port = settings.port)
                     listener.makeSecure(
                         deviceIdentity.sslContext.serverSocketFactory,
@@ -152,6 +152,10 @@ class NetworkEngine(
                 }
             }
         }
+
+    private fun localIdentity(): LocalIdentity = synchronized(lifecycleLock) {
+        identity ?: LocalIdentity(context = context).also { identity = it }
+    }
 
     fun stop() {
         synchronized(lifecycleLock) {
@@ -890,7 +894,7 @@ class NetworkEngine(
                 "mobile",
             ).put(
                 "fingerprint",
-                identity?.fingerprint.orEmpty(),
+                localIdentity().fingerprint,
             ).put(
                 "port",
                 settings.port,
@@ -945,6 +949,7 @@ class NetworkEngine(
         peer: Peer,
         discovery: Boolean = false,
     ): OkHttpClient {
+        val deviceIdentity = localIdentity()
         val expected = if (discovery) "" else normalizedFingerprint(value = peer.fingerprint)
         return clients.getOrPut("${peer.protocol}:${peer.ip}:${peer.port}:$expected") {
             val trust =
@@ -969,7 +974,7 @@ class NetworkEngine(
             val tls =
                 SSLContext.getInstance("TLS").apply {
                     init(
-                        identity?.keyManagers,
+                        deviceIdentity.keyManagers,
                         arrayOf(trust),
                         SecureRandom(),
                     )
