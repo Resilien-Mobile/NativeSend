@@ -2,9 +2,11 @@ package com.baidaidai.nativesend.domain.transfer.gateway
 
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferState
+import com.github.michaelbull.result.Result
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -13,7 +15,7 @@ interface TransferGateway {
 
     fun observeReceivedFiles(): Flow<TransferRecord>
 
-    suspend fun start(settings: AppSettings)
+    suspend fun start(settings: AppSettings): Result<Unit, TransferError>
 
     fun stop()
 
@@ -21,13 +23,13 @@ interface TransferGateway {
 
     fun refresh()
 
-    suspend fun registerPeer(address: String)
+    suspend fun registerPeer(address: String): Result<Unit, TransferError>
 
     suspend fun send(
         peer: Peer,
         files: List<SharedFile>,
         pin: String? = null,
-    )
+    ): Result<Unit, TransferError>
 
     fun respondToRequest(
         requestId: String,
@@ -35,6 +37,4 @@ interface TransferGateway {
     )
 
     fun abortTransfer(transferId: String)
-
-    fun dismissError()
 }

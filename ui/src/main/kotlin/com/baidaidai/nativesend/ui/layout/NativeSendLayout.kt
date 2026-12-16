@@ -15,7 +15,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -24,13 +23,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
-import com.baidaidai.nativesend.domain.peer.model.Peer
+import com.baidaidai.nativesend.domain.error.NativeSendError
 import com.baidaidai.nativesend.ui.components.common.FloatingNavigationBar
 import com.baidaidai.nativesend.ui.components.common.FloatingNavigationBarItem
-import com.baidaidai.nativesend.ui.components.common.NativeSendDialogs
+import com.baidaidai.nativesend.ui.components.common.IncomingTransferDialog
+import com.baidaidai.nativesend.ui.components.common.WarningDialog
+import com.baidaidai.nativesend.ui.components.homeScreen.HomeScreenDialogs
 import com.baidaidai.nativesend.ui.components.homeScreen.HomeScreenNecessaryComponents
+import com.baidaidai.nativesend.ui.components.settingScreen.SettingScreenDialogs
 import com.baidaidai.nativesend.ui.components.settingScreen.SettingScreenNecessaryComponents
-import com.baidaidai.nativesend.ui.model.NativeSendViewModel
+import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
+import com.baidaidai.nativesend.ui.model.NativeSendSettingScreenViewModel
 import com.baidaidai.nativesend.ui.navigation.`interface`.NativeSendNavigationKey
 import com.baidaidai.nativesend.ui.navigation.model.HomeScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SettingScreenKey
@@ -38,21 +41,26 @@ import com.baidaidai.nativesend.ui.navigation.nativeSendBackTransition
 import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
 import com.baidaidai.nativesend.ui.screens.HomeScreen
 import com.baidaidai.nativesend.ui.screens.SettingScreen
-import com.baidaidai.nativesend.ui.uistate.PeerStateSaver
 
 // 应用布局统一管理状态、平台集成和导航。
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NativeSendLayout(
-    nativeSendViewModel: NativeSendViewModel = viewModel<NativeSendViewModel>(),
+    nativeSendHomeScreenViewModel: NativeSendHomeScreenViewModel = viewModel<NativeSendHomeScreenViewModel>(),
+    nativeSendSettingScreenViewModel: NativeSendSettingScreenViewModel = viewModel<NativeSendSettingScreenViewModel>(),
 ) {
-    // 界面状态与操作
-    val appUiState by nativeSendViewModel.appUiState.collectAsStateWithLifecycle()
+    // 各页独立状态
+    val homeScreenUiState by nativeSendHomeScreenViewModel.homeScreenUiState.collectAsStateWithLifecycle()
+    val transferState by nativeSendHomeScreenViewModel.transferState.collectAsStateWithLifecycle()
+    val settingScreenPreferences by nativeSendSettingScreenViewModel.settingScreenPreferences.collectAsStateWithLifecycle()
 
-    // 页面交互状态
+    // 全局收发确认与操作反馈
+    val incomingRequest = transferState.incoming
+    val homeScreenMessage by nativeSendHomeScreenViewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var activeDialog by rememberSaveable { mutableStateOf<String?>(value = null) }
-    var selectedSendPeer by rememberSaveable(stateSaver = PeerStateSaver) { mutableStateOf<Peer?>(value = null) }
+
+    // 全局错误与确认动作
+    var currentError by remember { mutableStateOf<NativeSendError?>(value = null) }
+    var onErrorConfirmed by remember { mutableStateOf<() -> Unit>(value = {}) }
 
     // 导航状态
     val navigationBackStack = rememberNavBackStack(HomeScreenKey)
@@ -68,20 +76,33 @@ fun NativeSendLayout(
     }
 
     // 页面副作用
-    LaunchedEffect(key1 = appUiState.message) {
-        appUiState.message?.let {
+    LaunchedEffect(key1 = nativeSendHomeScreenViewModel) {
+        nativeSendHomeScreenViewModel.homeScreenError.collect { error ->
+            currentError = error
+            onErrorConfirmed = nativeSendHomeScreenViewModel::dismissError
+        }
+    }
+    LaunchedEffect(key1 = nativeSendSettingScreenViewModel) {
+        nativeSendSettingScreenViewModel.settingScreenError.collect { error ->
+            currentError = error
+            onErrorConfirmed = nativeSendSettingScreenViewModel::dismissError
+        }
+    }
+    LaunchedEffect(key1 = homeScreenMessage) {
+        homeScreenMessage?.let {
             snackbarHostState.showSnackbar(
                 message = it,
                 withDismissAction = true,
                 duration = SnackbarDuration.Long,
             )
-            nativeSendViewModel.dismissMessage()
+            nativeSendHomeScreenViewModel.dismissMessage()
         }
     }
     // 平台集成
     NativeSendPlatformEffects(
-        nativeSendViewModel = nativeSendViewModel,
-        appSettings = appUiState.appSettings,
+        nativeSendHomeScreenViewModel = nativeSendHomeScreenViewModel,
+        nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+        appSettings = settingScreenPreferences,
     )
 
     // 布局渲染
@@ -96,7 +117,7 @@ fun NativeSendLayout(
             when (currentNavigationKey) {
                 HomeScreenKey -> HomeScreenNecessaryComponents.HomeScreenTopAppBar(
                     topAppBarScrollBehavior = topAppBarScrollBehavior,
-                    isDeviceOnline = appUiState.transferState.isRunning && appUiState.hasNetworkPermission,
+                    isDeviceOnline = transferState.isRunning && homeScreenUiState.hasNetworkPermission,
                 )
                 SettingScreenKey -> SettingScreenNecessaryComponents.SettingScreenTopAppBar(
                     topAppBarScrollBehavior = topAppBarScrollBehavior,
@@ -131,34 +152,40 @@ fun NativeSendLayout(
             entryProvider = entryProvider {
                 entry<HomeScreenKey> {
                     HomeScreen(
-                        appUiState = appUiState,
-                        appActions = nativeSendViewModel,
+                        nativeSendHomeScreenViewModel = nativeSendHomeScreenViewModel,
                         contentPadding = contentPadding,
-                        showDialog = { activeDialog = it },
-                        selectPeer = { selectedSendPeer = it },
                     )
                 }
                 entry<SettingScreenKey> {
                     SettingScreen(
-                        appUiState = appUiState,
-                        appActions = nativeSendViewModel,
+                        nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
                         contentPadding = contentPadding,
-                        showDialog = { activeDialog = it },
                     )
                 }
             },
         )
     }
 
-    /**
-     * 暂时忽略
-     */
-    NativeSendDialogs(
-        appUiState = appUiState,
-        appActions = nativeSendViewModel,
-        dialog = activeDialog,
-        onDialogChange = { activeDialog = it },
-        sendPeer = selectedSendPeer,
-        onSendPeerChange = { selectedSendPeer = it },
-    )
+    // 错误统一确认，接收请求跨页面显示
+    val error = currentError
+    if (error != null) {
+        WarningDialog(
+            error = error,
+            onDismiss = onErrorConfirmed,
+        )
+    } else if (incomingRequest != null) {
+        IncomingTransferDialog(
+            incomingRequest = incomingRequest,
+            homeScreenActions = nativeSendHomeScreenViewModel,
+        )
+    } else {
+        when (currentNavigationKey) {
+            HomeScreenKey -> HomeScreenDialogs(
+                nativeSendHomeScreenViewModel = nativeSendHomeScreenViewModel,
+            )
+            SettingScreenKey -> SettingScreenDialogs(
+                nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+            )
+        }
+    }
 }

@@ -17,10 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.ui.R
-import com.baidaidai.nativesend.ui.uistate.AppActions
+import com.baidaidai.nativesend.ui.uistate.HomeScreenActions
 
 @Composable
-fun PermissionCard(appActions: AppActions) {
+fun PermissionCard(homeScreenActions: HomeScreenActions) {
     Surface(
         shape = RoundedCornerShape(size = 22.dp),
         color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -46,7 +46,7 @@ fun PermissionCard(appActions: AppActions) {
                 text = "允许访问本地网络，才能发现设备和收发文件。",
                 style = MaterialTheme.typography.bodySmall,
             )
-            Button(onClick = appActions::requestNetworkPermission) { Text(text = "允许访问局域网") }
+            Button(onClick = homeScreenActions::requestNetworkPermission) { Text(text = "允许访问局域网") }
         }
     }
 }

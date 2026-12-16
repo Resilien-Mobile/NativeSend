@@ -13,12 +13,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.core.content.IntentCompat
 import com.baidaidai.nativesend.ui.layout.NativeSendLayout
-import com.baidaidai.nativesend.ui.model.NativeSendViewModel
+import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-    private val nativeSendViewModel: NativeSendViewModel by viewModels()
+    private val nativeSendHomeScreenViewModel: NativeSendHomeScreenViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,8 +49,8 @@ class MainActivity : ComponentActivity() {
                         intent,
                         Intent.EXTRA_STREAM,
                         Uri::class.java,
-                    )?.let { nativeSendViewModel.addUris(uris = listOf(it.toString())) }
-                    ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(nativeSendViewModel::addText)
+                    )?.let { nativeSendHomeScreenViewModel.addUris(uris = listOf(it.toString())) }
+                    ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(nativeSendHomeScreenViewModel::addText)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 IntentCompat
@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
                         intent,
                         Intent.EXTRA_STREAM,
                         Uri::class.java,
-                    )?.let { uris -> nativeSendViewModel.addUris(uris = uris.map(Uri::toString)) }
+                    )?.let { uris -> nativeSendHomeScreenViewModel.addUris(uris = uris.map(Uri::toString)) }
             }
         }
     }

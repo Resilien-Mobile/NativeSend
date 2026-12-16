@@ -1,17 +1,26 @@
 package com.baidaidai.nativesend.application.runtime
 
+import android.util.Log
 import com.baidaidai.nativesend.core.di.ApplicationScope
+import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.error.NativeSendError
 import com.baidaidai.nativesend.domain.file.gateway.FileGateway
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
+import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.domain.runtime.gateway.ForegroundServiceGateway
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.setting.repository.SettingPreferencesRepository
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
+import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.onErr
+import com.github.michaelbull.result.onOk
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -34,8 +43,8 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val runtimeRevision = MutableStateFlow(0L)
     private val isForegroundRunning = MutableStateFlow(false)
     val foregroundServiceState = isForegroundRunning.asStateFlow()
-    private val runtimeError = MutableStateFlow<String?>(null)
-    val error = runtimeError.asStateFlow()
+    private val runtimeError = MutableSharedFlow<NativeSendError>()
+    val error = runtimeError.asSharedFlow()
     private var isForegroundRequested = false
     private var listenerPort: Int? = null
 
@@ -54,12 +63,25 @@ class TransferRuntimeCoordinator @Inject constructor(
         ) {
             return
         }
-        applicationScope.launch { fileGateway.cleanupExpiredSharedFiles() }
+        applicationScope.launch {
+            fileGateway.cleanupExpiredSharedFiles().onErr { error ->
+                Log.w("NativeSend", "临时文件清理失败", error.cause)
+            }
+        }
         applicationScope.launch {
             transferGateway.observeReceivedFiles().collect { record ->
                 if (settingPreferencesRepository.observeSettings().first().isReceiveNotificationEnabled) {
-                    runCatching {
+                    catchingResult(
+                        mapError = { error ->
+                            RuntimeError(
+                                message = "接收完成通知发送失败",
+                                cause = error,
+                            )
+                        },
+                    ) {
                         notificationGateway.postReceivedFileNotification(record = record)
+                    }.onErr { error ->
+                        Log.w("NativeSend", error.message, error.cause)
                     }
                 }
             }
@@ -93,15 +115,27 @@ class TransferRuntimeCoordinator @Inject constructor(
         transferGateway.refresh()
     }
 
-    fun dismissError() {
-        runtimeError.value = null
-        transferGateway.dismissError()
+    fun reportForegroundServiceFailure(error: Throwable) {
+        reportForegroundServiceFailure(
+            failure = RuntimeError(
+                message = "前台服务启动失败：${error.localizedMessage ?: "请重新开启服务"}",
+                cause = error,
+            ),
+        )
     }
 
-    fun reportForegroundServiceFailure(error: Throwable) {
-        runtimeError.value = "前台服务启动失败：${error.localizedMessage ?: "请重新开启服务"}"
+    private fun reportForegroundServiceFailure(failure: RuntimeError) {
         applicationScope.launch {
-            settingPreferencesRepository.syncSettings { it.copy(isForegroundServiceEnabled = false) }
+            var reportedFailure = failure
+            settingPreferencesRepository.syncSettings {
+                Ok(value = it.copy(isForegroundServiceEnabled = false))
+            }.onErr { error ->
+                reportedFailure = failure.copy(
+                    message = "${failure.message}\n${error.message}",
+                    cause = failure.cause ?: error.cause,
+                )
+            }
+            runtimeError.emit(value = reportedFailure)
         }
     }
 
@@ -116,7 +150,9 @@ class TransferRuntimeCoordinator @Inject constructor(
             if (isForegroundRequested ||
                 request.isForegroundRunning
             ) {
-                foregroundServiceGateway.stopForegroundService()
+                foregroundServiceGateway.stopForegroundService().onErr { error ->
+                    runtimeError.emit(value = error)
+                }
             }
             isForegroundRequested = false
             transferGateway.stop()
@@ -125,23 +161,28 @@ class TransferRuntimeCoordinator @Inject constructor(
         }
         if (settings.isForegroundServiceEnabled) {
             if (request.isVisible && !isForegroundRequested && !request.isForegroundRunning) {
-                runCatching {
-                    foregroundServiceGateway.startForegroundService()
-                    isForegroundRequested = true
-                }.onFailure(::reportForegroundServiceFailure)
+                foregroundServiceGateway.startForegroundService()
+                    .onOk { isForegroundRequested = true }
+                    .onErr { error -> reportForegroundServiceFailure(failure = error) }
             }
         } else {
             if (isForegroundRequested ||
                 request.isForegroundRunning
             ) {
-                foregroundServiceGateway.stopForegroundService()
+                foregroundServiceGateway.stopForegroundService().onErr { error ->
+                    runtimeError.emit(value = error)
+                }
             }
             isForegroundRequested = false
         }
         val shouldRun = request.isVisible || (settings.isForegroundServiceEnabled && request.isForegroundRunning)
         if (shouldRun) {
             transferGateway.start(settings = settings)
-            listenerPort = settings.port.takeIf { transferGateway.observeTransferState().value.isRunning }
+                .onOk { listenerPort = settings.port.takeIf { transferGateway.observeTransferState().value.isRunning } }
+                .onErr { error ->
+                    listenerPort = null
+                    runtimeError.emit(value = error)
+                }
         } else {
             transferGateway.stop()
             listenerPort = null

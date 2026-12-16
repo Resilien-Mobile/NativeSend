@@ -20,6 +20,7 @@ import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledU
 import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.service.R
+import com.github.michaelbull.result.onErr
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -116,7 +117,11 @@ class TransferService : Service() {
             starter?.cancel()
             starter =
                 serviceScope.launch {
-                    setForegroundServiceEnabled(isEnabled = false)
+                    setForegroundServiceEnabled(isEnabled = false).onErr { settingError ->
+                        reportForegroundServiceFailure(
+                            error = settingError.cause ?: IllegalStateException(settingError.message),
+                        )
+                    }
                     stopSelf()
                 }
             return START_NOT_STICKY

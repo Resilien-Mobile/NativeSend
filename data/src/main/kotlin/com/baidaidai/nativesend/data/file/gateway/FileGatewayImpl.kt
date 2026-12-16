@@ -3,9 +3,16 @@ package com.baidaidai.nativesend.data.file.gateway
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.file.gateway.FileGateway
 import com.baidaidai.nativesend.domain.transfer.model.FileSelectionResult
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import com.github.michaelbull.result.Err
+import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.Result
+import com.github.michaelbull.result.fold
+import com.github.michaelbull.result.get
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.UUID
@@ -18,102 +25,143 @@ import kotlinx.coroutines.withContext
 class FileGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : FileGateway {
-    override suspend fun prepareSharedFiles(uris: List<String>): FileSelectionResult =
-        withContext(Dispatchers.IO) {
-            val errors = mutableListOf<String>()
-            val files =
-                uris.mapNotNull { value ->
-                    runCatching { prepareSharedFile(uri = Uri.parse(value)) }
-                        .onFailure { errors += "无法读取所选文件：${it.localizedMessage}" }
-                        .getOrNull()
-                }
-            FileSelectionResult(
-                files = files,
-                errors = errors,
-            )
+    override suspend fun prepareSharedFiles(uris: List<String>): Result<FileSelectionResult, FileError> =
+        withContext(context = Dispatchers.IO) {
+            val errors = mutableListOf<FileError>()
+            val files = mutableListOf<SharedFile>()
+            uris.forEach { value ->
+                prepareSharedFile(value = value).fold(
+                    success = { sharedFile -> files += sharedFile },
+                    failure = { fileError -> errors += fileError },
+                )
+            }
+            if (files.isEmpty() && errors.isNotEmpty()) {
+                Err(
+                    error = FileError(
+                        message = errors.joinToString(separator = "\n") { it.message },
+                        cause = errors.first().cause,
+                    ),
+                )
+            } else {
+                Ok(
+                    value = FileSelectionResult(
+                        files = files,
+                        errors = errors.map { it.message },
+                    ),
+                )
+            }
         }
 
-    private fun prepareSharedFile(uri: Uri): SharedFile {
-        val resolver = context.contentResolver
-        var name: String? = null
-        var size: Long? = null
-        resolver
-            .query(
-                uri,
-                arrayOf(
-                    OpenableColumns.DISPLAY_NAME,
-                    OpenableColumns.SIZE,
-                ),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    cursor
-                        .getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        .takeIf { it >= 0 }
-                        ?.let { name = cursor.getString(it) }
-                    cursor
-                        .getColumnIndex(OpenableColumns.SIZE)
-                        .takeIf { it >= 0 && !cursor.isNull(it) }
-                        ?.let { size = cursor.getLong(it) }
+    private fun prepareSharedFile(value: String): Result<SharedFile, FileError> = catchingResult(
+        mapError = { error ->
+            FileError(
+                message = "无法读取所选文件：${error.localizedMessage ?: "未知错误"}",
+                cause = error,
+            )
+        },
+    ) {
+        var temporaryFile: File? = null
+        try {
+            val uri = Uri.parse(value)
+            val resolver = context.contentResolver
+            var name: String? = null
+            var size: Long? = null
+            resolver
+                .query(
+                    uri,
+                    arrayOf(
+                        OpenableColumns.DISPLAY_NAME,
+                        OpenableColumns.SIZE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor
+                            .getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            .takeIf { it >= 0 }
+                            ?.let { name = cursor.getString(it) }
+                        cursor
+                            .getColumnIndex(OpenableColumns.SIZE)
+                            .takeIf { it >= 0 && !cursor.isNull(it) }
+                            ?.let { size = cursor.getLong(it) }
+                    }
                 }
-            }
-        val actualName =
-            name?.takeIf { it.isNotBlank() }
-                ?: uri.lastPathSegment?.substringAfterLast('/')
-                ?: "文件"
-        if (size == null || size!! < 0) {
-            size =
-                runCatching {
+            val actualName =
+                name?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')
+                    ?: "文件"
+            if (size == null || size!! < 0) {
+                size = catchingResult(
+                    mapError = { error ->
+                        FileError(
+                            message = "无法读取文件长度：${error.localizedMessage ?: "未知错误"}",
+                            cause = error,
+                        )
+                    },
+                ) {
                     resolver
                         .openAssetFileDescriptor(
                             uri,
                             "r",
                         )?.use { it.length }
-                }.getOrNull()?.takeIf { it >= 0 }
-        }
-        var actualUri = uri
-        if (size == null) {
-            // Materialize providers that cannot expose a length, preserving exact protocol metadata.
-            val directory =
-                File(
+                }.get()?.takeIf { it >= 0 }
+            }
+            var actualUri = uri
+            if (size == null) {
+                // Materialize providers that cannot expose a length, preserving exact protocol metadata.
+                val directory = File(
                     context.cacheDir,
                     "shared",
                 ).apply { mkdirs() }
-            val target =
-                File(
+                val target = File(
                     directory,
                     UUID.randomUUID().toString(),
                 )
-            try {
+                temporaryFile = target
                 resolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { input.copyTo(it) }
                 } ?: error("无法读取文件")
                 size = target.length()
                 actualUri = Uri.fromFile(target)
-            } catch (error: Exception) {
-                target.delete()
-                throw error
             }
+            SharedFile(
+                name = actualName,
+                size = size,
+                mimeType = resolver.getType(uri) ?: "application/octet-stream",
+                uri = actualUri.toString(),
+            )
+        } catch (error: Throwable) {
+            try {
+                temporaryFile?.delete()
+            } catch (cleanupError: SecurityException) {
+                error.addSuppressed(cleanupError)
+            }
+            throw error
         }
-        return SharedFile(
-            name = actualName,
-            size = size!!,
-            mimeType = resolver.getType(uri) ?: "application/octet-stream",
-            uri = actualUri.toString(),
-        )
     }
 
-    override suspend fun cleanupExpiredSharedFiles(): Unit =
-        withContext(Dispatchers.IO) {
-            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            File(
-                context.cacheDir,
-                "shared",
-            ).listFiles()
-                ?.filter { it.lastModified() < cutoff }
-                ?.forEach { it.delete() }
-            Unit
+    override suspend fun cleanupExpiredSharedFiles(): Result<Unit, FileError> =
+        withContext(context = Dispatchers.IO) {
+            catchingResult(
+                mapError = { error ->
+                    FileError(
+                        message = "无法清理临时文件：${error.localizedMessage ?: "未知错误"}",
+                        cause = error,
+                    )
+                },
+            ) {
+                val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                File(
+                    context.cacheDir,
+                    "shared",
+                ).listFiles()
+                    ?.filter { it.lastModified() < cutoff }
+                    ?.forEach { file ->
+                        check(file.delete() || !file.exists()) { "无法删除临时文件 ${file.name}" }
+                    }
+                Unit
+            }
         }
 }

@@ -7,14 +7,21 @@ import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferState
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
+import com.github.michaelbull.result.Err
+import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.Result
+import com.github.michaelbull.result.getOrElse
+import com.github.michaelbull.result.onErr
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -34,8 +41,11 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,15 +60,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.BufferedSink
 import org.json.JSONObject
 
@@ -111,47 +124,67 @@ class NetworkEngine(
         @Volatile var remoteId: String? = null
     }
 
-    suspend fun start(settings: AppSettings) =
-        withContext(Dispatchers.IO) {
-            synchronized(lifecycleLock) {
-                this@NetworkEngine.settings = settings
-                if (server != null) return@synchronized
-                try {
-                    val deviceIdentity = localIdentity()
-                    val listener = ProtocolServer(port = settings.port)
-                    listener.makeSecure(
-                        deviceIdentity.sslContext.serverSocketFactory,
-                        deviceIdentity.sslContext.supportedSSLParameters.protocols
-                            .filter { it == "TLSv1.2" || it == "TLSv1.3" }
-                            .toTypedArray(),
-                    )
-                    listener.start(
-                        300_000,
-                        true,
-                    )
-                    server = listener
-                    mutableState.update {
-                        it.copy(
-                            isRunning = true,
-                            fingerprint = deviceIdentity.fingerprint,
-                            localIp = localAddress(),
-                            error = null,
+    suspend fun start(settings: AppSettings): Result<Unit, TransferError> {
+        var ownedListener: ProtocolServer? = null
+        return try {
+            withContext(Dispatchers.IO) {
+                synchronized(lifecycleLock) {
+                    this@NetworkEngine.settings = settings
+                    if (server != null) return@synchronized Ok(value = Unit)
+                    var isStarted = false
+                    try {
+                        val deviceIdentity = localIdentity()
+                        val listener = ProtocolServer(port = settings.port)
+                        ownedListener = listener
+                        server = listener
+                        listener.makeSecure(
+                            deviceIdentity.sslContext.serverSocketFactory,
+                            deviceIdentity.sslContext.supportedSSLParameters.protocols
+                                .filter { it == "TLSv1.2" || it == "TLSv1.3" }
+                                .toTypedArray(),
                         )
-                    }
-                    startDiscovery()
-                    monitorNetwork()
-                } catch (error: Exception) {
-                    server?.stop()
-                    server = null
-                    mutableState.update {
-                        it.copy(
-                            isRunning = false,
-                            error = "无法启动局域网服务：${error.message ?: "端口可能被占用"}",
+                        listener.start(
+                            300_000,
+                            true,
                         )
+                        mutableState.update {
+                            it.copy(
+                                isRunning = true,
+                                fingerprint = deviceIdentity.fingerprint,
+                                localIp = localAddress(),
+                                error = null,
+                            )
+                        }
+                        startDiscovery()
+                        monitorNetwork()
+                        isStarted = true
+                        Ok(value = Unit)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        val failure = TransferError(
+                            message = "无法启动局域网服务：${error.message ?: "端口可能被占用"}",
+                            cause = error,
+                        )
+                        mutableState.update {
+                            it.copy(
+                                isRunning = false,
+                                error = failure.message,
+                            )
+                        }
+                        Err(error = failure)
+                    } finally {
+                        if (!isStarted) stop()
                     }
                 }
             }
+        } catch (error: CancellationException) {
+            synchronized(lifecycleLock) {
+                if (ownedListener != null && server === ownedListener) stop()
+            }
+            throw error
         }
+    }
 
     private fun localIdentity(): LocalIdentity = synchronized(lifecycleLock) {
         identity ?: LocalIdentity(context = context).also { identity = it }
@@ -160,7 +193,9 @@ class NetworkEngine(
     fun stop() {
         synchronized(lifecycleLock) {
             networkCallback?.let { callback ->
-                runCatching {
+                catchingResult(
+                    mapError = { error -> error },
+                ) {
                     (
                         context.getSystemService(
                             Context.CONNECTIVITY_SERVICE,
@@ -227,10 +262,6 @@ class NetworkEngine(
         }
     }
 
-    fun dismissError() {
-        mutableState.update { it.copy(error = null) }
-    }
-
     fun refresh() {
         scope.launch(Dispatchers.IO) {
             mutableState.update {
@@ -261,7 +292,9 @@ class NetworkEngine(
                     linkProperties: LinkProperties,
                 ) = reconnectDiscovery()
             }
-        runCatching {
+        catchingResult(
+            mapError = { error -> error },
+        ) {
             manager.registerDefaultNetworkCallback(callback)
             networkCallback = callback
         }
@@ -309,7 +342,9 @@ class NetworkEngine(
                     DISCOVERY_PORT,
                 )
             networkInterfaces().forEach { network ->
-                runCatching {
+                catchingResult(
+                    mapError = { error -> error },
+                ) {
                     socket.joinGroup(
                         group,
                         network,
@@ -356,15 +391,23 @@ class NetworkEngine(
                                 )
                             ) {
                                 scope.launch(Dispatchers.IO) {
-                                    runCatching { register(peer = peer) }.onFailure { announce(announce = false) }
+                                    catchingResult(
+                                        mapError = { error -> error },
+                                    ) {
+                                        register(peer = peer)
+                                    }.onErr { announce(announce = false) }
                                 }
                             }
+                        } catch (error: CancellationException) {
+                            throw error
                         } catch (_: Exception) {
                             if (socket.isClosed) break
                         }
                     }
                 }
             announce(announce = true)
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
             // Manual IP registration remains usable on networks and devices which prohibit multicast.
             multicast?.close()
@@ -401,12 +444,16 @@ class NetworkEngine(
         // Android DatagramSocket.receive can hold the socket monitor while blocked. Sending and
         // changing interfaces on that same socket can deadlock startup and network reconnection.
         // Announcements use their own ephemeral socket; our advertised port is carried in JSON.
-        runCatching {
+        catchingResult(
+            mapError = { error -> error },
+        ) {
             MulticastSocket().use { sender ->
                 sender.timeToLive = 1
                 val destination = InetAddress.getByName(GROUP)
                 networkInterfaces().forEach { network ->
-                    runCatching {
+                    catchingResult(
+                        mapError = { error -> error },
+                    ) {
                         sender.networkInterface = network
                         sender.send(
                             DatagramPacket(
@@ -440,40 +487,25 @@ class NetworkEngine(
                         parsed.password.isEmpty(),
                 ) { "请输入设备地址，而非文件链接" }
                 val port = if (parsed.port == 443 || parsed.port == 80) DISCOVERY_PORT else parsed.port
-                var result =
-                    runCatching {
-                        register(
-                            peer =
-                            Peer(
-                                fingerprint = "",
-                                alias = input,
-                                ip = parsed.host,
-                                port = port,
-                                protocol = parsed.scheme,
-                            ),
-                        )
-                    }
-                if (result.isFailure &&
-                    !hasScheme
-                ) {
-                    result =
-                        runCatching {
-                            register(
-                                peer =
-                                Peer(
-                                    fingerprint = "",
-                                    alias = input,
-                                    ip = parsed.host,
-                                    port = port,
-                                    protocol = "http",
-                                ),
-                            )
-                        }
+                val peer = Peer(
+                    fingerprint = "",
+                    alias = input,
+                    ip = parsed.host,
+                    port = port,
+                    protocol = parsed.scheme,
+                )
+                try {
+                    register(peer = peer)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (hasScheme) throw error
+                    register(peer = peer.copy(protocol = "http"))
                 }
-                result.getOrThrow()
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 val message = "连接失败：${error.message ?: "请确认两台设备在同一局域网且 LocalSend 已打开"}"
-                mutableState.update { it.copy(error = message) }
                 throw IOException(
                     message,
                     error,
@@ -481,7 +513,7 @@ class NetworkEngine(
             }
         }
 
-    private fun register(peer: Peer): Peer {
+    private suspend fun register(peer: Peer): Peer {
         val request =
             Request
                 .Builder()
@@ -492,27 +524,29 @@ class NetworkEngine(
                     ),
                 ).post(ownInfo().toString().toRequestBody(JSON_TYPE))
                 .build()
-        client(
-            peer = peer,
-            discovery = peer.fingerprint.isBlank(),
-        ).newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "设备返回 ${response.code}" }
-            val body = responseJson(response = response)
-            val actualFingerprint =
-                response.handshake
-                    ?.peerCertificates
-                    ?.firstOrNull()
-                    ?.let { certificateFingerprint(certificate = it) }
-            val found =
+        val found = awaitResponse(
+            call = client(
+                peer = peer,
+                discovery = peer.fingerprint.isBlank(),
+            ).newCall(request),
+            readResponse = { response ->
+                check(response.isSuccessful) { "设备返回 ${response.code}" }
+                val body = responseJson(response = response)
+                val actualFingerprint =
+                    response.handshake
+                        ?.peerCertificates
+                        ?.firstOrNull()
+                        ?.let { certificateFingerprint(certificate = it) }
                 parsePeer(
                     json = body,
                     ip = peer.ip,
                     defaultPort = peer.port,
                     defaultProtocol = peer.protocol,
                 ).let { if (actualFingerprint != null) it.copy(fingerprint = actualFingerprint) else it }
-            remember(peer = found)
-            return found
-        }
+            },
+        )
+        remember(peer = found)
+        return found
     }
 
     private fun remember(peer: Peer) {
@@ -530,33 +564,34 @@ class NetworkEngine(
         peer: Peer,
         files: List<SharedFile>,
         pin: String? = null,
-    ) = withContext(Dispatchers.IO) {
+    ): Result<Unit, TransferError> = withContext(Dispatchers.IO) {
         if (files.isEmpty()) {
-            mutableState.update { it.copy(error = "请先选择要发送的文件") }
-            return@withContext
+            val failure = TransferError(message = "请先选择要发送的文件")
+            return@withContext Err(error = failure)
         }
-        val target = if (peer.protocol == "https" && peer.fingerprint.isBlank()) register(peer = peer) else peer
-        val batch =
-            OutgoingSession(
+        var activeBatch: OutgoingSession? = null
+        try {
+            val target = if (peer.protocol == "https" && peer.fingerprint.isBlank()) register(peer = peer) else peer
+            val batch = OutgoingSession(
                 id = UUID.randomUUID().toString(),
                 peer = target,
             )
-        outgoing[batch.id] = batch
-        files.forEach { file ->
-            addRecord(
-                record =
-                TransferRecord(
-                    id = "${batch.id}:${file.id}",
-                    fileName = file.name,
-                    peerName = peer.alias,
-                    direction = Direction.Send,
-                    totalBytes = file.size.coerceAtLeast(0),
-                    mimeType = file.mimeType,
-                ),
-            )
-        }
-        try {
+            activeBatch = batch
+            outgoing[batch.id] = batch
+            files.forEach { file ->
+                addRecord(
+                    record = TransferRecord(
+                        id = "${batch.id}:${file.id}",
+                        fileName = file.name,
+                        peerName = peer.alias,
+                        direction = Direction.Send,
+                        totalBytes = file.size.coerceAtLeast(0),
+                        mimeType = file.mimeType,
+                    ),
+                )
+            }
             require(files.all { it.size >= 0 }) { "无法确定文件大小，请将文件保存到本地后重试" }
+            var partialFailure: TransferError? = null
             val metadata = JSONObject()
             files.forEach { file ->
                 val entry =
@@ -618,48 +653,52 @@ class NetworkEngine(
                 execute(
                     batch = batch,
                     request = request,
-                ).use { response ->
-                    when (response.code) {
-                        204 -> {
-                            checkCancelled(batch = batch)
-                            files.forEach { file ->
-                                updateRecord(id = "${batch.id}:${file.id}") {
-                                    it.copy(
-                                        status = TransferStatus.Completed,
-                                        transferredBytes = file.size,
-                                    )
-                                }
+                    readResponse = { response ->
+                        when (response.code) {
+                            204 -> null
+                            401 -> throw TransferException(
+                                message = "对方需要 PIN，请在设备菜单中输入 PIN 后重试",
+                                status = TransferStatus.Rejected,
+                            )
+                            403 -> throw TransferException(
+                                message = "对方拒绝了此次传输",
+                                status = TransferStatus.Rejected,
+                            )
+                            409 -> throw TransferException(
+                                message = "对方正在处理其他传输，请稍后再试",
+                                status = TransferStatus.Rejected,
+                            )
+                            else -> {
+                                check(response.isSuccessful) { "准备传输失败（${response.code}）" }
+                                responseJson(response = response)
                             }
-                            return@withContext
                         }
-                        401 -> throw TransferException(
-                            message = "对方需要 PIN，请在设备菜单中输入 PIN 后重试",
-                            status = TransferStatus.Rejected,
+                    },
+                )
+            checkCancelled(batch = batch)
+            if (prepared == null) {
+                files.forEach { file ->
+                    updateRecord(id = "${batch.id}:${file.id}") {
+                        it.copy(
+                            status = TransferStatus.Completed,
+                            transferredBytes = file.size,
                         )
-                        403 -> throw TransferException(
-                            message = "对方拒绝了此次传输",
-                            status = TransferStatus.Rejected,
-                        )
-                        409 -> throw TransferException(
-                            message = "对方正在处理其他传输，请稍后再试",
-                            status = TransferStatus.Rejected,
-                        )
-                        else -> {
-                            check(response.isSuccessful) { "准备传输失败（${response.code}）" }
-                            responseJson(response = response)
-                        }
                     }
                 }
+                return@withContext Ok(value = Unit)
+            }
             val tokens = prepared.getJSONObject("files")
             batch.remoteId = prepared.getString("sessionId")
             for (file in files) {
                 val id = "${batch.id}:${file.id}"
                 checkCancelled(batch = batch)
                 if (!tokens.has(file.id)) {
+                    val message = "对方未接收此文件"
+                    if (partialFailure == null) partialFailure = TransferError(message = message)
                     updateRecord(id = id) {
                         it.copy(
                             status = TransferStatus.Rejected,
-                            error = "对方未接收此文件",
+                            error = message,
                         )
                     }
                     continue
@@ -682,7 +721,11 @@ class NetworkEngine(
                 updateRecord(id = id) { it.copy(status = TransferStatus.Transferring) }
                 val body =
                     object : RequestBody() {
-                        override fun contentType() = runCatching { file.mimeType.toMediaType() }.getOrNull()
+                        override fun contentType() = try {
+                            file.mimeType.toMediaType()
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        }
 
                         override fun contentLength() = file.size
 
@@ -721,9 +764,10 @@ class NetworkEngine(
                         .url(uploadUrl)
                         .post(body)
                         .build(),
-                ).use { response ->
-                    check(response.isSuccessful) { "文件发送失败（${response.code}）" }
-                }
+                    readResponse = { response ->
+                        check(response.isSuccessful) { "文件发送失败（${response.code}）" }
+                    },
+                )
                 checkCancelled(batch = batch)
                 updateRecord(id = id) {
                     it.copy(
@@ -732,43 +776,69 @@ class NetworkEngine(
                     )
                 }
             }
+            partialFailure?.let { Err(error = it) } ?: Ok(value = Unit)
+        } catch (error: CancellationException) {
+            activeBatch?.cancelled?.set(true)
+            failOutgoing(
+                batch = activeBatch,
+                status = TransferStatus.Cancelled,
+                error = error,
+            )
+            throw error
         } catch (error: Exception) {
             val status =
-                if (batch.cancelled.get()) {
+                if (activeBatch?.cancelled?.get() == true) {
                     TransferStatus.Cancelled
                 } else {
                     (error as? TransferException)?.status
                         ?: TransferStatus.Failed
                 }
-            mutableState.update { current ->
-                current.copy(
-                    transfers =
-                    current.transfers.map {
-                        if (it.id.startsWith("${batch.id}:") &&
-                            it.status.isActive()
-                        ) {
-                            it.copy(
-                                status = status,
-                                error =
-                                if (status ==
-                                    TransferStatus.Cancelled
-                                ) {
-                                    null
-                                } else {
-                                    error.message
-                                },
-                            )
-                        } else {
-                            it
-                        }
-                    },
-                    error = if (status == TransferStatus.Cancelled) current.error else error.message ?: "发送失败",
+            failOutgoing(
+                batch = activeBatch,
+                status = status,
+                error = error,
+            )
+            if (status == TransferStatus.Cancelled) {
+                Ok(value = Unit)
+            } else {
+                Err(
+                    error = TransferError(
+                        message = error.message ?: "发送失败",
+                        cause = error,
+                    ),
                 )
             }
-            cancelRemote(batch = batch)
         } finally {
-            batch.calls.clear()
-            outgoing.remove(batch.id)
+            activeBatch?.let { batch ->
+                batch.calls.forEach { it.cancel() }
+                batch.calls.clear()
+                outgoing.remove(batch.id)
+            }
+        }
+    }
+
+    private fun failOutgoing(
+        batch: OutgoingSession?,
+        status: TransferStatus,
+        error: Throwable,
+    ) {
+        mutableState.update { current ->
+            current.copy(
+                transfers = current.transfers.map { record ->
+                    if (batch != null && record.id.startsWith("${batch.id}:") && record.status.isActive()) {
+                        record.copy(
+                            status = status,
+                            error = if (status == TransferStatus.Cancelled) null else error.message,
+                        )
+                    } else {
+                        record
+                    }
+                },
+            )
+        }
+        batch?.let {
+            it.calls.forEach { call -> call.cancel() }
+            scope.launch(Dispatchers.IO) { cancelRemote(batch = it) }
         }
     }
 
@@ -792,20 +862,58 @@ class NetworkEngine(
         return JSONObject(output.toString("UTF-8"))
     }
 
-    private fun execute(
+    private suspend fun <Value> execute(
         batch: OutgoingSession,
         request: Request,
-    ): okhttp3.Response {
+        readResponse: (Response) -> Value,
+    ): Value {
         checkCancelled(batch = batch)
         val call = client(peer = batch.peer).newCall(request)
         batch.calls.add(call)
         return try {
             checkCancelled(batch = batch)
-            call.execute()
-        } catch (error: Exception) {
+            awaitResponse(
+                call = call,
+                readResponse = readResponse,
+            )
+        } finally {
             batch.calls.remove(call)
-            throw error
         }
+    }
+
+    private suspend fun <Value> awaitResponse(
+        call: Call,
+        readResponse: (Response) -> Value,
+    ): Value = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(
+                    call: Call,
+                    e: IOException,
+                ) {
+                    continuation.resumeWithException(exception = e)
+                }
+
+                override fun onResponse(
+                    call: Call,
+                    response: Response,
+                ) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    val value = try {
+                        response.use { readResponse(it) }
+                    } catch (error: Throwable) {
+                        // Deliver callback failures to the caller without turning cancellation or fatal errors into Result.
+                        continuation.resumeWithException(exception = error)
+                        return
+                    }
+                    continuation.resume(value = value)
+                }
+            },
+        )
     }
 
     private fun source(file: SharedFile): InputStream =
@@ -832,34 +940,43 @@ class NetworkEngine(
         sessions[id]?.let { cancelReceive(session = it) }
     }
 
-    private fun cancelRemote(batch: OutgoingSession) {
+    private suspend fun cancelRemote(batch: OutgoingSession) {
         val remoteId = batch.remoteId ?: return
-        runCatching {
-            client(peer = batch.peer)
-                .newCall(
-                    Request
-                        .Builder()
-                        .url(
-                            url =
-                            url(
-                                peer = batch.peer,
-                                route = "cancel",
-                            ).newBuilder()
-                                .addQueryParameter(
-                                    "sessionId",
-                                    remoteId,
-                                ).build(),
-                        ).post(ByteArray(0).toRequestBody())
-                        .build(),
-                ).execute()
-                .close()
+        // Remote cleanup is best effort in the application scope after local cancellation or a failed upload.
+        catchingResult(
+            mapError = { error -> error },
+        ) {
+            awaitResponse(
+                call = client(peer = batch.peer)
+                    .newCall(
+                        Request
+                            .Builder()
+                            .url(
+                                url =
+                                url(
+                                    peer = batch.peer,
+                                    route = "cancel",
+                                ).newBuilder()
+                                    .addQueryParameter(
+                                        "sessionId",
+                                        remoteId,
+                                    ).build(),
+                            ).post(ByteArray(0).toRequestBody())
+                            .build(),
+                    ),
+                readResponse = { Unit },
+            )
         }
     }
 
     private fun cancelReceive(session: ReceiveSession) {
         session.cancelled.set(true)
         session.answer.complete(false)
-        session.activeStreams.forEach { runCatching { it.close() } }
+        session.activeStreams.forEach { stream ->
+            catchingResult(
+                mapError = { error -> error },
+            ) { stream.close() }
+        }
         sessions.remove(session.id)
         mutableState.update { current ->
             current.copy(
@@ -1104,6 +1221,8 @@ class NetworkEngine(
                     code = 400,
                     message = "无效 JSON",
                 )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 json(
                     code = 500,
@@ -1403,8 +1522,13 @@ class NetworkEngine(
                     json(code = 200)
                 }
             } catch (error: Exception) {
-                runCatching { destination?.stream?.close() }
-                runCatching { destination?.delete?.invoke() }
+                catchingResult(
+                    mapError = { cleanupError -> cleanupError },
+                ) { destination?.stream?.close() }
+                catchingResult(
+                    mapError = { cleanupError -> cleanupError },
+                ) { destination?.delete?.invoke() }
+                if (error is CancellationException) throw error
                 updateRecord(id = recordId) {
                     it.copy(
                         status = if (session.cancelled.get()) TransferStatus.Cancelled else TransferStatus.Failed,
@@ -1552,12 +1676,14 @@ class NetworkEngine(
     }
 
     private fun networkInterfaces(): List<NetworkInterface> =
-        runCatching {
+        catchingResult(
+            mapError = { error -> error },
+        ) {
             Collections.list(NetworkInterface.getNetworkInterfaces()).filter {
                 it.isUp && !it.isLoopback &&
                     it.supportsMulticast()
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse { emptyList() }
 
     private class TransferException(
         message: String,

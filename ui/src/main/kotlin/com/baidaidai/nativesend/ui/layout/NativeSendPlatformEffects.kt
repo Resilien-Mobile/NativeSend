@@ -29,15 +29,21 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
+import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
-import com.baidaidai.nativesend.ui.model.NativeSendViewModel
-import com.baidaidai.nativesend.ui.uistate.UiEffect
+import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
+import com.baidaidai.nativesend.ui.model.NativeSendSettingScreenViewModel
+import com.baidaidai.nativesend.ui.uistate.HomeScreenUiEffect
+import com.baidaidai.nativesend.ui.uistate.SettingScreenUiEffect
+import com.github.michaelbull.result.onErr
+import com.github.michaelbull.result.onOk
 
 // 管理根布局的系统回调、权限请求和窗口状态。
 @Composable
 fun NativeSendPlatformEffects(
-    nativeSendViewModel: NativeSendViewModel,
+    nativeSendHomeScreenViewModel: NativeSendHomeScreenViewModel,
+    nativeSendSettingScreenViewModel: NativeSendSettingScreenViewModel,
     appSettings: AppSettings,
 ) {
     // 宿主环境
@@ -54,87 +60,96 @@ fun NativeSendPlatformEffects(
     val notificationSettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
-        nativeSendViewModel.enableReceiveNotificationsAfterPermission()
+        nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
     }
 
     val filePickerLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             uris.forEach { uri ->
-                runCatching {
+                catchingResult(mapError = { error -> error }) {
                     hostActivity.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
                 }
             }
-            nativeSendViewModel.addUris(uris = uris.map(Uri::toString))
+            nativeSendHomeScreenViewModel.addUris(uris = uris.map(Uri::toString))
         }
     val mediaPickerLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickMultipleVisualMedia(100),
         ) { uris ->
             uris.forEach { uri ->
-                runCatching {
+                catchingResult(mapError = { error -> error }) {
                     hostActivity.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
                 }
             }
-            nativeSendViewModel.addUris(uris = uris.map(Uri::toString))
+            nativeSendHomeScreenViewModel.addUris(uris = uris.map(Uri::toString))
         }
     val directoryPickerLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) { uri ->
             uri?.let {
-                runCatching {
+                catchingResult(mapError = { error -> error }) {
                     hostActivity.contentResolver.takePersistableUriPermission(
                         it,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                     )
-                }.onSuccess { nativeSendViewModel.updateSaveDirectory(uri = uri.toString()) }
-                    .onFailure { nativeSendViewModel.showMessage(message = "无法获得文件夹访问权限，请重新选择") }
+                }.onOk { nativeSendSettingScreenViewModel.syncSaveDirectory(uri = uri.toString()) }
+                    .onErr { error ->
+                        nativeSendSettingScreenViewModel.showError(
+                            title = "保存位置不可用",
+                            message = "无法获得文件夹访问权限，请重新选择",
+                            cause = error,
+                        )
+                    }
             }
         }
     val networkAndServicePermissionLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.RequestMultiplePermissions()) {
-            nativeSendViewModel.setNetworkPermission(granted = hasNetworkPermission(hostActivity = hostActivity))
+            nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = hasNetworkPermission(hostActivity = hostActivity))
             if (isEnablingForegroundService) {
                 isEnablingForegroundService = false
-                nativeSendViewModel.enableForegroundServiceAfterPermission()
+                nativeSendSettingScreenViewModel.enableForegroundServiceAfterPermission()
             }
         }
     val receiveNotificationPermissionLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted && nativeSendViewModel.canPostReceiveNotifications()) {
-                nativeSendViewModel.enableReceiveNotificationsAfterPermission()
+            if (granted && nativeSendSettingScreenViewModel.canPostReceiveNotifications()) {
+                nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
             } else if (granted) {
                 openReceiveNotificationSettings(
                     hostActivity = hostActivity,
-                    nativeSendViewModel = nativeSendViewModel,
+                    nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
                     notificationSettingsLauncher = notificationSettingsLauncher,
                 )
             } else {
-                nativeSendViewModel.showMessage(message = "通知权限未开启，接收完成通知保持关闭")
+                nativeSendSettingScreenViewModel.showError(
+                    title = "通知权限未开启",
+                    message = "通知权限未开启，接收完成通知保持关闭",
+                )
             }
         }
 
     // 页面生命周期
     LifecycleEventEffect(event = Lifecycle.Event.ON_RESUME) {
-        nativeSendViewModel.setNetworkPermission(granted = hasNetworkPermission(hostActivity = hostActivity))
+        nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = hasNetworkPermission(hostActivity = hostActivity))
     }
-    LifecycleStartEffect(key1 = nativeSendViewModel) {
-        nativeSendViewModel.setUiVisible(visible = true)
+    LifecycleStartEffect(key1 = nativeSendHomeScreenViewModel) {
+        nativeSendHomeScreenViewModel.syncUiVisibility(isVisible = true)
         onStopOrDispose {
             if (!hostActivity.isChangingConfigurations) {
-                nativeSendViewModel.setUiVisible(visible = false)
+                nativeSendHomeScreenViewModel.syncUiVisibility(isVisible = false)
             }
         }
     }
 
     // 权限申请与界面事件
-    LaunchedEffect(key1 = nativeSendViewModel) {
+    LaunchedEffect(key1 = nativeSendHomeScreenViewModel) {
         if (hasNetworkPermission(hostActivity = hostActivity)) {
-            nativeSendViewModel.setNetworkPermission(granted = true)
+            nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = true)
         }
         val missing =
             buildList {
@@ -144,17 +159,16 @@ fun NativeSendPlatformEffects(
             if (LOCAL_NETWORK_PERMISSION in missing) hasRequestedNetworkPermission = true
             networkAndServicePermissionLauncher.launch(missing.toTypedArray())
         }
-        nativeSendViewModel.uiEffects.collect { uiEffect ->
+        nativeSendHomeScreenViewModel.uiEffects.collect { uiEffect ->
             when (uiEffect) {
-                UiEffect.PickFiles -> filePickerLauncher.launch(arrayOf("*/*"))
-                UiEffect.PickMedia ->
+                HomeScreenUiEffect.PickFiles -> filePickerLauncher.launch(arrayOf("*/*"))
+                HomeScreenUiEffect.PickMedia ->
                     mediaPickerLauncher.launch(
                         PickVisualMediaRequest(
                             mediaType = ActivityResultContracts.PickVisualMedia.ImageAndVideo,
                         ),
                     )
-                UiEffect.PickDirectory -> directoryPickerLauncher.launch(null)
-                UiEffect.RequestNetworkPermission ->
+                HomeScreenUiEffect.RequestNetworkPermission ->
                     if (Build.VERSION.SDK_INT >= 37) {
                         if (hasRequestedNetworkPermission &&
                             !hostActivity.shouldShowRequestPermissionRationale(LOCAL_NETWORK_PERMISSION) &&
@@ -171,9 +185,18 @@ fun NativeSendPlatformEffects(
                             networkAndServicePermissionLauncher.launch(arrayOf(LOCAL_NETWORK_PERMISSION))
                         }
                     } else {
-                        nativeSendViewModel.setNetworkPermission(granted = true)
+                        nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = true)
                     }
-                UiEffect.EnableForegroundService -> {
+            }
+        }
+    }
+
+    // 设置授权与目录选择
+    LaunchedEffect(key1 = nativeSendSettingScreenViewModel) {
+        nativeSendSettingScreenViewModel.uiEffects.collect { uiEffect ->
+            when (uiEffect) {
+                SettingScreenUiEffect.PickDirectory -> directoryPickerLauncher.launch(null)
+                SettingScreenUiEffect.EnableForegroundService -> {
                     val servicePermissions =
                         buildList {
                             if (!hasNetworkPermission(hostActivity = hostActivity)) add(LOCAL_NETWORK_PERMISSION)
@@ -186,14 +209,14 @@ fun NativeSendPlatformEffects(
                             }
                         }
                     if (servicePermissions.isEmpty()) {
-                        nativeSendViewModel.enableForegroundServiceAfterPermission()
+                        nativeSendSettingScreenViewModel.enableForegroundServiceAfterPermission()
                     } else {
                         isEnablingForegroundService = true
                         if (LOCAL_NETWORK_PERMISSION in servicePermissions) hasRequestedNetworkPermission = true
                         networkAndServicePermissionLauncher.launch(servicePermissions.toTypedArray())
                     }
                 }
-                UiEffect.EnableReceiveNotifications -> {
+                SettingScreenUiEffect.EnableReceiveNotifications -> {
                     val needsPermission =
                         Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
                             hostActivity,
@@ -205,19 +228,19 @@ fun NativeSendPlatformEffects(
                         ) {
                             openReceiveNotificationSettings(
                                 hostActivity = hostActivity,
-                                nativeSendViewModel = nativeSendViewModel,
+                                nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
                                 notificationSettingsLauncher = notificationSettingsLauncher,
                             )
                         } else {
                             hasRequestedReceiveNotificationPermission = true
                             receiveNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                    } else if (nativeSendViewModel.canPostReceiveNotifications()) {
-                        nativeSendViewModel.enableReceiveNotificationsAfterPermission()
+                    } else if (nativeSendSettingScreenViewModel.canPostReceiveNotifications()) {
+                        nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
                     } else {
                         openReceiveNotificationSettings(
                             hostActivity = hostActivity,
-                            nativeSendViewModel = nativeSendViewModel,
+                            nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
                             notificationSettingsLauncher = notificationSettingsLauncher,
                         )
                     }
@@ -253,7 +276,7 @@ fun NativeSendPlatformEffects(
 // 通知设置
 private fun openReceiveNotificationSettings(
     hostActivity: Activity,
-    nativeSendViewModel: NativeSendViewModel,
+    nativeSendSettingScreenViewModel: NativeSendSettingScreenViewModel,
     notificationSettingsLauncher: ActivityResultLauncher<Intent>,
 ) {
     val notificationSettingsIntent =
@@ -279,8 +302,12 @@ private fun openReceiveNotificationSettings(
                     NotificationGateway.RECEIVE_CHANNEL_ID,
                 )
         }
-    runCatching { notificationSettingsLauncher.launch(notificationSettingsIntent) }.onFailure {
-        nativeSendViewModel.showMessage(message = "无法打开通知设置，请在系统设置中允许 NativeSend 通知")
+    catchingResult(mapError = { error -> error }) { notificationSettingsLauncher.launch(notificationSettingsIntent) }.onErr { error ->
+        nativeSendSettingScreenViewModel.showError(
+            title = "无法打开通知设置",
+            message = "无法打开通知设置，请在系统设置中允许 NativeSend 通知",
+            cause = error,
+        )
     }
 }
 

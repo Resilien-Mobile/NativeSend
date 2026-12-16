@@ -17,13 +17,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.baidaidai.nativesend.domain.peer.model.Peer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.baidaidai.nativesend.ui.R
 import com.baidaidai.nativesend.ui.components.common.ActiveTransfers
 import com.baidaidai.nativesend.ui.components.common.HorizontalSpacer
@@ -36,17 +37,20 @@ import com.baidaidai.nativesend.ui.components.common.formatBytes
 import com.baidaidai.nativesend.ui.components.homeScreen.PeerCard
 import com.baidaidai.nativesend.ui.components.homeScreen.PickTile
 import com.baidaidai.nativesend.ui.components.homeScreen.SelectedFileRow
-import com.baidaidai.nativesend.ui.uistate.AppActions
-import com.baidaidai.nativesend.ui.uistate.AppUiState
+import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
+import com.baidaidai.nativesend.ui.uistate.HomeScreenDialog
 
 @Composable
 fun HomeScreen(
-    appUiState: AppUiState,
-    appActions: AppActions,
+    nativeSendHomeScreenViewModel: NativeSendHomeScreenViewModel,
     contentPadding: PaddingValues,
-    showDialog: (String) -> Unit,
-    selectPeer: (Peer) -> Unit,
 ) {
+    // 页面标志与独立数据流
+    val homeScreenUiState by nativeSendHomeScreenViewModel.homeScreenUiState.collectAsStateWithLifecycle()
+    val selectedFiles by nativeSendHomeScreenViewModel.selectedFiles.collectAsStateWithLifecycle()
+    val transferState by nativeSendHomeScreenViewModel.transferState.collectAsStateWithLifecycle()
+    val homeScreenPreferences by nativeSendHomeScreenViewModel.homeScreenPreferences.collectAsStateWithLifecycle()
+
     ScreenContent(contentPadding = contentPadding) {
         Column(verticalArrangement = Arrangement.spacedBy(space = 8.dp)) {
             Text(
@@ -70,7 +74,7 @@ fun HomeScreen(
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = appUiState.appSettings.alias,
+                    text = homeScreenPreferences.alias,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -78,12 +82,12 @@ fun HomeScreen(
                 )
             }
         }
-        if (!appUiState.hasNetworkPermission) PermissionCard(appActions = appActions)
+        if (!homeScreenUiState.hasNetworkPermission) PermissionCard(homeScreenActions = nativeSendHomeScreenViewModel)
         Column(verticalArrangement = Arrangement.spacedBy(space = 14.dp)) {
             SectionHeading(
                 number = "01",
                 title = "选择分享内容",
-                trailing = if (appUiState.selectedFiles.isEmpty()) null else "${appUiState.selectedFiles.size} 个项目",
+                trailing = if (selectedFiles.isEmpty()) null else "${selectedFiles.size} 个项目",
             )
             Row(horizontalArrangement = Arrangement.spacedBy(space = 12.dp)) {
                 PickTile(
@@ -91,24 +95,24 @@ fun HomeScreen(
                     subtitle = "任意格式",
                     iconRes = R.drawable.material_symbols_folder_open,
                     modifier = Modifier.weight(weight = 1f),
-                    onClick = appActions::pickFiles,
+                    onClick = nativeSendHomeScreenViewModel::pickFiles,
                 )
                 PickTile(
                     title = "照片",
                     subtitle = "照片与视频",
                     iconRes = R.drawable.material_symbols_photo_library,
                     modifier = Modifier.weight(weight = 1f),
-                    onClick = appActions::pickMedia,
+                    onClick = nativeSendHomeScreenViewModel::pickMedia,
                 )
                 PickTile(
                     title = "文字",
                     subtitle = "文字与链接",
                     iconRes = R.drawable.material_symbols_text_fields,
                     modifier = Modifier.weight(weight = 1f),
-                    onClick = { showDialog("text") },
+                    onClick = { nativeSendHomeScreenViewModel.showDialog(dialog = HomeScreenDialog.Text) },
                 )
             }
-            AnimatedVisibility(visible = appUiState.selectedFiles.isNotEmpty()) {
+            AnimatedVisibility(visible = selectedFiles.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(size = 24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -123,14 +127,14 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "待发送 · ${formatBytes(bytes = appUiState.selectedFiles.sumOf { it.size })}",
+                                text = "待发送 · ${formatBytes(bytes = selectedFiles.sumOf { it.size })}",
                                 modifier = Modifier.weight(weight = 1f),
                                 style = MaterialTheme.typography.labelLarge,
                             )
-                            TextButton(onClick = appActions::clearSelection) { Text(text = "清空") }
+                            TextButton(onClick = nativeSendHomeScreenViewModel::clearSelection) { Text(text = "清空") }
                         }
-                        appUiState.selectedFiles.forEach { sharedFile ->
-                            SelectedFileRow(sharedFile = sharedFile) { appActions.removeFile(id = sharedFile.id) }
+                        selectedFiles.forEach { sharedFile ->
+                            SelectedFileRow(sharedFile = sharedFile) { nativeSendHomeScreenViewModel.removeFile(id = sharedFile.id) }
                         }
                         VerticalSpacer(height = 8.dp)
                     }
@@ -141,8 +145,8 @@ fun HomeScreen(
             SectionHeading(
                 number = "02",
                 title = "选择附近设备",
-                trailing = if (appUiState.transferState.peers.isNotEmpty()) {
-                    "${appUiState.transferState.peers.size} 台设备"
+                trailing = if (transferState.peers.isNotEmpty()) {
+                    "${transferState.peers.size} 台设备"
                 } else {
                     null
                 },
@@ -158,11 +162,11 @@ fun HomeScreen(
                     modifier = Modifier.weight(weight = 1f),
                 )
                 TextButton(
-                    onClick = appActions::refresh,
-                    enabled = !appUiState.isRefreshing && appUiState.hasNetworkPermission,
+                    onClick = nativeSendHomeScreenViewModel::refresh,
+                    enabled = !homeScreenUiState.isRefreshing && homeScreenUiState.hasNetworkPermission,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    if (appUiState.isRefreshing) {
+                    if (homeScreenUiState.isRefreshing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(size = 16.dp),
                             strokeWidth = 2.dp,
@@ -175,10 +179,10 @@ fun HomeScreen(
                         )
                     }
                     HorizontalSpacer(width = 5.dp)
-                    Text(text = if (appUiState.isRefreshing) "搜索中" else "刷新")
+                    Text(text = if (homeScreenUiState.isRefreshing) "搜索中" else "刷新")
                 }
             }
-            if (appUiState.transferState.peers.isEmpty()) {
+            if (transferState.peers.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(size = 28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -194,10 +198,10 @@ fun HomeScreen(
                     ) {
                         RadarGraphic(
                             modifier = Modifier.size(size = 120.dp),
-                            active = appUiState.transferState.isRunning,
+                            active = transferState.isRunning,
                         )
                         Text(
-                            text = if (appUiState.isRefreshing) "正在寻找附近的设备…" else "等待附近设备出现",
+                            text = if (homeScreenUiState.isRefreshing) "正在寻找附近的设备…" else "等待附近设备出现",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
@@ -207,8 +211,8 @@ fun HomeScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         TextButton(
-                            onClick = { showDialog("connect") },
-                            enabled = appUiState.hasNetworkPermission,
+                            onClick = { nativeSendHomeScreenViewModel.showDialog(dialog = HomeScreenDialog.Connect) },
+                            enabled = homeScreenUiState.hasNetworkPermission,
                         ) {
                             Icon(
                                 painter = painterResource(id = R.drawable.material_symbols_link),
@@ -221,22 +225,22 @@ fun HomeScreen(
                     }
                 }
             } else {
-                appUiState.transferState.peers.forEach { peer ->
+                transferState.peers.forEach { peer ->
                     PeerCard(
                         peer = peer,
-                        canSend = appUiState.selectedFiles.isNotEmpty(),
+                        canSend = selectedFiles.isNotEmpty(),
                     ) {
-                        if (appUiState.selectedFiles.isNotEmpty()) selectPeer(peer) else showDialog("textHint")
+                        nativeSendHomeScreenViewModel.selectPeer(peer = peer)
                     }
                 }
-                if (appUiState.selectedFiles.isEmpty()) {
+                if (selectedFiles.isEmpty()) {
                     Text(
                         text = "先选择文件、照片或文字，再点击设备发送。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = { showDialog("connect") }) {
+                TextButton(onClick = { nativeSendHomeScreenViewModel.showDialog(dialog = HomeScreenDialog.Connect) }) {
                     Icon(
                         painter = painterResource(id = R.drawable.material_symbols_add),
                         contentDescription = null,
@@ -248,8 +252,8 @@ fun HomeScreen(
             }
         }
         ActiveTransfers(
-            appUiState = appUiState,
-            appActions = appActions,
+            transferState = transferState,
+            homeScreenActions = nativeSendHomeScreenViewModel,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),

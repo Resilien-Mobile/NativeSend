@@ -2,9 +2,11 @@ package com.baidaidai.nativesend.data.transfer.gateway
 
 import android.content.Context
 import com.baidaidai.nativesend.core.di.ApplicationScope
+import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.data.transfer.network.NetworkEngine
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -35,9 +37,18 @@ class TransferGatewayImpl @Inject constructor(
 
     override fun refresh() = networkEngine.refresh()
 
-    override suspend fun registerPeer(address: String) {
-        networkEngine.addPeer(address = address)
-    }
+    override suspend fun registerPeer(address: String) = catchingResult(
+        mapError = { error ->
+            TransferError(
+                message = error.message ?: "连接失败，请检查地址和端口",
+                cause = error,
+            )
+        },
+        block = {
+            networkEngine.addPeer(address = address)
+            Unit
+        },
+    )
 
     override suspend fun send(
         peer: Peer,
@@ -58,6 +69,4 @@ class TransferGatewayImpl @Inject constructor(
     )
 
     override fun abortTransfer(transferId: String) = networkEngine.cancel(transferId = transferId)
-
-    override fun dismissError() = networkEngine.dismissError()
 }

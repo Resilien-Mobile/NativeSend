@@ -22,17 +22,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
+import com.baidaidai.nativesend.domain.transfer.model.TransferState
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.ui.R
-import com.baidaidai.nativesend.ui.uistate.AppActions
-import com.baidaidai.nativesend.ui.uistate.AppUiState
+import com.baidaidai.nativesend.ui.uistate.HomeScreenActions
 
 @Composable
 fun ActiveTransfers(
-    appUiState: AppUiState,
-    appActions: AppActions,
+    transferState: TransferState,
+    homeScreenActions: HomeScreenActions,
 ) {
-    val active = appUiState.transferState.transfers.filter {
+    val active = transferState.transfers.filter {
         it.status == TransferStatus.Transferring ||
             it.status == TransferStatus.Waiting
     }
@@ -46,7 +46,7 @@ fun ActiveTransfers(
             active.forEach {
                 ActiveTransferCard(
                     transferRecord = it,
-                    appActions = appActions,
+                    homeScreenActions = homeScreenActions,
                 )
             }
         }
@@ -56,7 +56,7 @@ fun ActiveTransfers(
 @Composable
 fun ActiveTransferCard(
     transferRecord: TransferRecord,
-    appActions: AppActions,
+    homeScreenActions: HomeScreenActions,
 ) {
     Surface(
         shape = RoundedCornerShape(size = 22.dp),
@@ -98,7 +98,7 @@ fun ActiveTransferCard(
                     )
                 }
                 IconButton(
-                    onClick = { appActions.cancelTransfer(id = transferRecord.id) },
+                    onClick = { homeScreenActions.cancelTransfer(id = transferRecord.id) },
                     modifier = Modifier.size(size = 40.dp),
                 ) {
                     Icon(
