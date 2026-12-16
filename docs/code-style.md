@@ -12,7 +12,7 @@ SettingSwitch(
     title = "允许接收文件",
     subtitle = receiveDescription,
     checked = appSettings.isReceiveEnabled,
-    onChange = appActions::updateReceiveEnabled,
+    onChange = settingScreenActions::updateReceiveEnabled,
 )
 ```
 
@@ -24,7 +24,7 @@ Composable functions use PascalCase. The escaped `navigation.interface` package 
 
 Top-level functions and properties, including extension declarations, omit `internal`. Class members retain their intended visibility; this convention does not change class visibility.
 
-Use complete domain names for presentation parameters and properties: `nativeSendViewModel`, `appUiState`, `appActions` and `appSettings`. Do not shorten them to `viewModel`, `state`, `actions` or `settings` in presentation APIs. The public streams of `NativeSendViewModel` are named `appUiState` and `uiEffects`.
+Use complete feature names for presentation parameters and properties: `nativeSendHomeScreenViewModel`, `nativeSendSettingScreenViewModel`, `homeScreenUiState`, `settingScreenUiState`, `homeScreenActions`, `settingScreenActions` and `appSettings`. Do not shorten them to `viewModel`, `state`, `actions` or `settings` in presentation APIs. Each ViewModel exposes its own named screen state and `uiEffects`; shared presentation contracts must not combine unrelated feature actions.
 
 ## Property organization
 
@@ -37,6 +37,8 @@ Property initializers and callbacks follow the same parameter rules: use named a
 ## UI components
 
 Screens compose reusable controls from `ui.components`. Components reused across features belong in `common` or a focused subpackage such as `common.settings`; feature-specific pieces remain in their feature package. Extract repeated layout and behavior with a clear role. Keep state and callbacks explicit, and avoid wrappers that add no useful boundary.
+
+Keep UiState limited to necessary boolean interaction flags. Expose data and preference flows directly, using `stateIn` when appropriate. Domain errors never become UiState properties: follow RootLessStore with `MutableSharedFlow<NativeSendError?>` / `asSharedFlow`, emit errors in the ViewModel and emit `null` on confirmation. Collect both ViewModels' error events explicitly in `NativeSendLayout` using `LaunchedEffect`, and render one global dialog requiring button confirmation. Screens and page-dialog components do not collect errors. Fallible operation contracts use Michael Bull's `Result<Value, Error>`; ViewModels handle `onOk` / `onErr`, and exception adaptation belongs at platform boundaries with cancellation and fatal errors propagated.
 
 ## Domain
 
