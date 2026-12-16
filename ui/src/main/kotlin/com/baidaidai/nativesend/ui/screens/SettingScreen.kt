@@ -2,6 +2,7 @@ package com.baidaidai.nativesend.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,9 +33,10 @@ import com.baidaidai.nativesend.ui.uistate.AppUiState
 fun SettingScreen(
     appUiState: AppUiState,
     appActions: AppActions,
+    contentPadding: PaddingValues,
     showDialog: (String) -> Unit,
 ) {
-    ScreenContent {
+    ScreenContent(contentPadding = contentPadding) {
         SettingsGroup(title = "设备与网络") {
             SettingRow(
                 icon = Icons.Outlined.Smartphone,

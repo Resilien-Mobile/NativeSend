@@ -1,20 +1,13 @@
 package com.baidaidai.nativesend.ui.layout
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +25,8 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.baidaidai.nativesend.domain.peer.model.Peer
+import com.baidaidai.nativesend.ui.components.common.FloatingNavigationBar
+import com.baidaidai.nativesend.ui.components.common.FloatingNavigationBarItem
 import com.baidaidai.nativesend.ui.components.common.NativeSendDialogs
 import com.baidaidai.nativesend.ui.components.homeScreen.HomeScreenNecessaryComponents
 import com.baidaidai.nativesend.ui.components.settingScreen.SettingScreenNecessaryComponents
@@ -110,57 +105,49 @@ fun NativeSendLayout(
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+            FloatingNavigationBar {
                 bottomNavigationKeys.forEach { nativeSendNavigationKey ->
-                    NavigationBarItem(
-                        selected = currentNavigationKey == nativeSendNavigationKey,
+                    FloatingNavigationBarItem(
+                        isSelected = currentNavigationKey == nativeSendNavigationKey,
+                        label = nativeSendNavigationKey.title,
+                        icon = nativeSendNavigationKey.icon,
                         onClick = {
                             if (navigationBackStack.lastOrNull() != nativeSendNavigationKey) {
                                 navigationBackStack.clear()
                                 navigationBackStack.add(nativeSendNavigationKey)
                             }
                         },
-                        icon = {
-                            Icon(
-                                imageVector = nativeSendNavigationKey.icon,
-                                contentDescription = null,
-                            )
-                        },
-                        label = { Text(text = nativeSendNavigationKey.title) },
                     )
                 }
             }
         },
     ) { contentPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues = contentPadding)
-        ) {
-            NavDisplay(
-                backStack = navigationBackStack,
-                transitionSpec = { nativeSendForwardTransition() },
-                popTransitionSpec = { nativeSendBackTransition() },
-                predictivePopTransitionSpec = { nativeSendBackTransition() },
-                entryProvider = entryProvider {
-                    entry<HomeScreenKey> {
-                        HomeScreen(
-                            appUiState = appUiState,
-                            appActions = nativeSendViewModel,
-                            showDialog = { activeDialog = it },
-                            selectPeer = { selectedSendPeer = it },
-                        )
-                    }
-                    entry<SettingScreenKey> {
-                        SettingScreen(
-                            appUiState = appUiState,
-                            appActions = nativeSendViewModel,
-                            showDialog = { activeDialog = it },
-                        )
-                    }
-                },
-            )
-        }
+        NavDisplay(
+            backStack = navigationBackStack,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = { nativeSendForwardTransition() },
+            popTransitionSpec = { nativeSendBackTransition() },
+            predictivePopTransitionSpec = { nativeSendBackTransition() },
+            entryProvider = entryProvider {
+                entry<HomeScreenKey> {
+                    HomeScreen(
+                        appUiState = appUiState,
+                        appActions = nativeSendViewModel,
+                        contentPadding = contentPadding,
+                        showDialog = { activeDialog = it },
+                        selectPeer = { selectedSendPeer = it },
+                    )
+                }
+                entry<SettingScreenKey> {
+                    SettingScreen(
+                        appUiState = appUiState,
+                        appActions = nativeSendViewModel,
+                        contentPadding = contentPadding,
+                        showDialog = { activeDialog = it },
+                    )
+                }
+            },
+        )
     }
 
     /**

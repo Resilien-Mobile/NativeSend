@@ -51,10 +51,11 @@ import com.baidaidai.nativesend.ui.uistate.AppUiState
 fun HomeScreen(
     appUiState: AppUiState,
     appActions: AppActions,
+    contentPadding: PaddingValues,
     showDialog: (String) -> Unit,
     selectPeer: (Peer) -> Unit,
 ) {
-    ScreenContent {
+    ScreenContent(contentPadding = contentPadding) {
         Column(verticalArrangement = Arrangement.spacedBy(space = 8.dp)) {
             Text(
                 text = "好东西，\n即刻分享。",

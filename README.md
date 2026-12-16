@@ -13,7 +13,7 @@
 - 流式读写文件，展示传输进度，支持取消；传输失败会清理未完成的接收文件。
 - 默认保存到 `Download/NativeSend`，也可通过系统目录选择器指定接收位置。
 - 本地保存设置，支持修改设备名、接收目录及端口。
-- 跟随系统明暗的 Material 3 默认配色、随内容滚动折叠的 Expressive 大标题顶部应用栏、固定底部导航、单栏布局和接收状态通知。
+- 跟随系统明暗的 Material 3 默认配色、随内容滚动折叠的 Expressive 大标题顶部应用栏、悬浮胶囊底部导航、单栏布局和接收状态通知。
 
 ## 构建与运行
 
@@ -90,7 +90,7 @@ Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调�
 
 UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewModel` 通过 `appUiState` 和 `uiEffects` 暴露状态与事件，并注入 UseCase。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期，并提供在途传输状态。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
 
-`MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、固定底部 `NavigationBar` 和 Material 3 `Scaffold`，页面使用普通单栏布局。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
+`MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、悬浮底部导航和 Material 3 `Scaffold`，页面使用普通单栏布局。底栏移植自 SuKisu Nova 的常规 Material 实现，封装为无状态的 `FloatingNavigationBar` / `FloatingNavigationBarItem`，继续使用现有 Material 3 依赖。选中项展开图标与文字，未选中项仅显示图标；安全区和留白位于胶囊背景之外。Layout 将 Scaffold 的 `contentPadding` 传给各 Screen，由 `ScreenContent` 管理页面内边距：顶部和左右安全区约束滚动视口，底部栏高度与原有留白加入可滚动内容，使内容能经过胶囊背后，末项仍可完整滚到栏上方；Snackbar 继续由 Scaffold 避开底栏。来源和许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 
 导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。中控和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
 
