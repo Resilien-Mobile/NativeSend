@@ -10,9 +10,9 @@ Use named arguments for project-owned Kotlin functions, domain constructors and 
 SettingSwitch(
     icon = Icons.Outlined.Download,
     title = "允许接收文件",
-    subtitle = description,
-    checked = settings.isReceiveEnabled,
-    onChange = actions::updateReceiveEnabled,
+    subtitle = receiveDescription,
+    checked = appSettings.isReceiveEnabled,
+    onChange = appActions::updateReceiveEnabled,
 )
 ```
 
@@ -23,6 +23,16 @@ Use four-space indentation, explicit imports and separate lines for independent 
 Composable functions use PascalCase. The escaped `navigation.interface` package follows the reference structure and has a narrowly scoped package-name lint exception.
 
 Top-level functions and properties, including extension declarations, omit `internal`. Class members retain their intended visibility; this convention does not change class visibility.
+
+Use complete domain names for presentation parameters and properties: `nativeSendViewModel`, `appUiState`, `appActions` and `appSettings`. Do not shorten them to `viewModel`, `state`, `actions` or `settings` in presentation APIs. The public streams of `NativeSendViewModel` are named `appUiState` and `uiEffects`.
+
+## Property organization
+
+In layouts and classes, keep related state, derived properties and callbacks together in contiguous groups. Organize them by responsibility instead of scattering related declarations through the file. Place derived properties after the state they depend on, and keep callbacks for the same responsibility together.
+
+Introduce meaningful groups with short single-line comments such as `// Selection state`, `// Derived presentation state` and `// User actions`. Describe the responsibility of the group; do not add a comment for every `val`, repeat property names or create empty sections. A standalone property does not need a section comment.
+
+Property initializers and callbacks follow the same parameter rules: use named arguments wherever Kotlin supports them, and keep one parameter or argument per line.
 
 ## UI components
 
