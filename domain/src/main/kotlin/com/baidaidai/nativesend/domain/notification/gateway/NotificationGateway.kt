@@ -9,6 +9,5 @@ interface NotificationGateway {
 
     companion object {
         const val RECEIVE_CHANNEL_ID = "received_files"
-        const val RECEIVED_TRANSFER_ID = "received_transfer_id"
     }
 }

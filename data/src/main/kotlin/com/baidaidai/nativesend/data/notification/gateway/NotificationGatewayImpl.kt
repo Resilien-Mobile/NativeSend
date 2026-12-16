@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,7 +17,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.baidaidai.nativesend.core.R
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
-import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway.Companion.RECEIVED_TRANSFER_ID
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway.Companion.RECEIVE_CHANNEL_ID
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
@@ -115,29 +115,32 @@ class NotificationGatewayImpl @Inject constructor(
         }
     }
 
-    /** Carries only an identifier; MainActivity resolves it against this app's own transfer ledger. */
-    internal fun openIntent(record: TransferRecord): Intent =
-        (
-            context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?: Intent().setClassName(
-                    context.packageName,
-                    "com.baidaidai.nativesend.MainActivity",
+    /** Opens the committed file directly, including after the app process has exited. */
+    internal fun openIntent(record: TransferRecord): Intent {
+        val uri = Uri.parse(requireNotNull(value = record.uri))
+        val viewIntent =
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    uri,
+                    record.mimeType,
                 )
-            ).apply {
-            action = "${context.packageName}.OPEN_RECEIVED_FILE"
-            data =
-                Uri
-                    .Builder()
-                    .scheme("nativesend")
-                    .authority("received")
-                    .appendPath(record.id)
-                    .build()
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(
-                RECEIVED_TRANSFER_ID,
-                record.id,
-            )
+                clipData =
+                    ClipData.newRawUri(
+                        record.fileName,
+                        uri,
+                    )
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        return Intent.createChooser(
+            viewIntent,
+            "打开文件",
+        ).apply {
+            // Chooser extras do not distinguish PendingIntents; each file URI does.
+            data = uri
+            clipData = viewIntent.clipData
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+    }
 
     internal fun titleForMime(mimeType: String): String {
         val mime = mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)

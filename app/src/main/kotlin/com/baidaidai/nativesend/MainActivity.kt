@@ -12,7 +12,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.core.content.IntentCompat
-import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
 import com.baidaidai.nativesend.ui.layout.NativeSendLayout
 import com.baidaidai.nativesend.ui.model.NativeSendViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -43,10 +42,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        intent?.getStringExtra(NotificationGateway.RECEIVED_TRANSFER_ID)?.takeIf { it.isNotBlank() }?.let {
-            nativeSendViewModel.openReceivedTransfer(id = it)
-            return
-        }
         when (intent?.action) {
             Intent.ACTION_SEND -> {
                 IntentCompat
