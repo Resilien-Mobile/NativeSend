@@ -152,7 +152,7 @@ fun PickTile(
 
 @Composable
 fun SelectedFileRow(
-    file: SharedFile,
+    sharedFile: SharedFile,
     remove: () -> Unit,
 ) {
     Row(
@@ -166,11 +166,11 @@ fun SelectedFileRow(
         horizontalArrangement = Arrangement.spacedBy(space = 12.dp),
     ) {
         Icon(
-            imageVector = if (file.text !=
+            imageVector = if (sharedFile.text !=
                 null
             ) {
                 Icons.Outlined.TextFields
-            } else if (file.mimeType.startsWith(prefix = "image/")) {
+            } else if (sharedFile.mimeType.startsWith(prefix = "image/")) {
                 Icons.Outlined.PhotoLibrary
             } else {
                 Icons.AutoMirrored.Outlined.InsertDriveFile
@@ -181,13 +181,13 @@ fun SelectedFileRow(
         )
         Column(modifier = Modifier.weight(weight = 1f)) {
             Text(
-                text = file.name,
+                text = sharedFile.name,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = formatBytes(bytes = file.size),
+                text = formatBytes(bytes = sharedFile.size),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -198,7 +198,7 @@ fun SelectedFileRow(
         ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
-                contentDescription = "移除 ${file.name}",
+                contentDescription = "移除 ${sharedFile.name}",
                 modifier = Modifier.size(size = 18.dp),
             )
         }

@@ -1,6 +1,6 @@
 package com.baidaidai.nativesend.ui.uistate
 
-/** Platform work performed by the Activity, leaving screen rendering independent of Android hosts. */
+/** Platform work consumed by NativeSendLayout's host effects, independent of screen rendering. */
 sealed interface UiEffect {
     data object PickFiles : UiEffect
     data object PickMedia : UiEffect
@@ -10,6 +10,6 @@ sealed interface UiEffect {
     data object EnableReceiveNotifications : UiEffect
     data class OpenFile(
         val uri: String,
-        val mime: String,
+        val mimeType: String,
     ) : UiEffect
 }

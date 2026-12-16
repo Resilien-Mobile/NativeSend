@@ -46,7 +46,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Presentation state and user events; Android I/O is reached only through application use cases. */
+// 界面状态和用户操作通过 UseCase 连接业务层。
 @HiltViewModel
 class NativeSendViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
@@ -73,45 +73,51 @@ class NativeSendViewModel @Inject constructor(
     private val canPostReceiveNotificationsUseCase: CanPostReceiveNotificationsUseCase,
 ) : ViewModel(),
     AppActions {
-    private val local = MutableStateFlow(value = AppUiState(tab = restoreTab()))
-    private val effectChannel = Channel<UiEffect>(capacity = Channel.BUFFERED)
-    val effects = effectChannel.receiveAsFlow()
+    // 页面交互状态
+    private val localUiState = MutableStateFlow(value = AppUiState(tab = restoreTab()))
 
-    private val contentState = combine(
-        flow = local,
+    // 一次性界面事件
+    private val uiEffectChannel = Channel<UiEffect>(capacity = Channel.BUFFERED)
+    val uiEffects = uiEffectChannel.receiveAsFlow()
+
+    // 内容状态组合
+    private val contentUiState = combine(
+        flow = localUiState,
         flow2 = observeTransferStateUseCase(),
         flow3 = observeSettingsUseCase(),
         flow4 = observeTransferHistoryUseCase(),
-    ) { ui, transferState, settings, history ->
-        ui.copy(
+    ) { currentAppUiState, transferState, appSettings, history ->
+        currentAppUiState.copy(
             transferState = transferState,
-            settings = settings,
+            appSettings = appSettings,
             history = history,
-            message = ui.message ?: transferState.error,
+            message = currentAppUiState.message ?: transferState.error,
         )
     }
-    val state: StateFlow<AppUiState> = combine(
-        flow = contentState,
+
+    // 对外界面状态
+    val appUiState: StateFlow<AppUiState> = combine(
+        flow = contentUiState,
         flow2 = observeForegroundServiceStateUseCase(),
         flow3 = observeRuntimeErrorUseCase(),
-    ) { ui, isForegroundRunning, runtimeError ->
-        ui.copy(
+    ) { currentAppUiState, isForegroundRunning, runtimeError ->
+        currentAppUiState.copy(
             isForegroundServiceRunning = isForegroundRunning,
-            message = ui.message ?: runtimeError,
+            message = currentAppUiState.message ?: runtimeError,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1_000),
-        initialValue = local.value,
+        initialValue = localUiState.value,
     )
 
     private fun restoreTab(): AppTab = runCatching {
         AppTab.valueOf(savedStateHandle.get<String>(key = SELECTED_TAB) ?: AppTab.Send.name)
     }.getOrDefault(defaultValue = AppTab.Send)
 
-    override fun selectTab(tab: AppTab) {
-        savedStateHandle[SELECTED_TAB] = tab.name
-        local.update { it.copy(tab = tab) }
+    override fun selectTab(appTab: AppTab) {
+        savedStateHandle[SELECTED_TAB] = appTab.name
+        localUiState.update { it.copy(tab = appTab) }
     }
     override fun pickFiles() = postEffect(effect = UiEffect.PickFiles)
     override fun pickMedia() = postEffect(effect = UiEffect.PickMedia)
@@ -123,16 +129,16 @@ class NativeSendViewModel @Inject constructor(
     ) = postEffect(
         effect = UiEffect.OpenFile(
             uri = uri,
-            mime = mimeType,
+            mimeType = mimeType,
         ),
     )
 
     private fun postEffect(effect: UiEffect) {
-        viewModelScope.launch { effectChannel.send(element = effect) }
+        viewModelScope.launch { uiEffectChannel.send(element = effect) }
     }
 
     fun setNetworkPermission(granted: Boolean) {
-        local.update { it.copy(hasNetworkPermission = granted) }
+        localUiState.update { it.copy(hasNetworkPermission = granted) }
         syncNetworkPermissionUseCase(isGranted = granted)
     }
 
@@ -157,7 +163,7 @@ class NativeSendViewModel @Inject constructor(
     }
 
     fun openReceivedTransfer(id: String) {
-        selectTab(tab = AppTab.History)
+        selectTab(appTab = AppTab.History)
         viewModelScope.launch {
             val record = findReceivedTransferUseCase(id = id)
             val uri = record?.uri
@@ -178,7 +184,7 @@ class NativeSendViewModel @Inject constructor(
                 val selection = prepareSharedFilesUseCase(uris = uris)
                 selection.errors.firstOrNull()?.let(block = ::showMessage)
                 savedStateHandle[SELECTED_TAB] = AppTab.Send.name
-                local.update { ui ->
+                localUiState.update { ui ->
                     ui.copy(
                         selectedFiles = (ui.selectedFiles + selection.files).distinctBy { it.uri ?: it.id },
                         tab = AppTab.Send,
@@ -196,7 +202,7 @@ class NativeSendViewModel @Inject constructor(
         if (text.isBlank()) return
         val file = prepareTextUseCase(text = text)
         savedStateHandle[SELECTED_TAB] = AppTab.Send.name
-        local.update {
+        localUiState.update {
             it.copy(
                 selectedFiles = it.selectedFiles + file,
                 tab = AppTab.Send,
@@ -205,18 +211,18 @@ class NativeSendViewModel @Inject constructor(
     }
 
     override fun removeFile(id: String) {
-        local.update { it.copy(selectedFiles = it.selectedFiles.filterNot { file -> file.id == id }) }
+        localUiState.update { it.copy(selectedFiles = it.selectedFiles.filterNot { file -> file.id == id }) }
     }
 
     override fun clearSelection() {
-        local.update { it.copy(selectedFiles = emptyList()) }
+        localUiState.update { it.copy(selectedFiles = emptyList()) }
     }
 
     override fun send(
         peer: Peer,
         pin: String?,
     ) {
-        val files = state.value.selectedFiles
+        val files = appUiState.value.selectedFiles
         if (files.isEmpty()) {
             showMessage(message = "请先选择文件、照片或文本")
             return
@@ -246,10 +252,10 @@ class NativeSendViewModel @Inject constructor(
             return
         }
         refreshPeersUseCase()
-        local.update { it.copy(isRefreshing = true) }
+        localUiState.update { it.copy(isRefreshing = true) }
         viewModelScope.launch {
             delay(timeMillis = 1_800)
-            local.update { it.copy(isRefreshing = false) }
+            localUiState.update { it.copy(isRefreshing = false) }
         }
     }
 
@@ -344,7 +350,7 @@ class NativeSendViewModel @Inject constructor(
             showMessage(message = "端口范围为 1024–65535")
             return
         }
-        if (state.value.transferState.transfers.any {
+        if (appUiState.value.transferState.transfers.any {
                 it.status in setOf(
                     TransferStatus.Waiting,
                     TransferStatus.Transferring,
@@ -358,12 +364,12 @@ class NativeSendViewModel @Inject constructor(
     }
 
     override fun dismissMessage() {
-        local.update { it.copy(message = null) }
+        localUiState.update { it.copy(message = null) }
         dismissNativeSendErrorUseCase()
     }
 
     fun showMessage(message: String) {
-        local.update { it.copy(message = message) }
+        localUiState.update { it.copy(message = message) }
     }
 
     private companion object {

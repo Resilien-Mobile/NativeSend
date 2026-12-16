@@ -38,10 +38,10 @@ import java.util.Date
 
 @Composable
 fun ActiveTransfers(
-    state: AppUiState,
-    actions: AppActions,
+    appUiState: AppUiState,
+    appActions: AppActions,
 ) {
-    val active = state.transferState.transfers.filter {
+    val active = appUiState.transferState.transfers.filter {
         it.status == TransferStatus.Transferring ||
             it.status == TransferStatus.Waiting
     }
@@ -54,8 +54,8 @@ fun ActiveTransfers(
             )
             active.forEach {
                 TransferCard(
-                    record = it,
-                    actions = actions,
+                    transferRecord = it,
+                    appActions = appActions,
                 )
             }
         }
@@ -64,13 +64,13 @@ fun ActiveTransfers(
 
 @Composable
 fun TransferCard(
-    record: TransferRecord,
-    actions: AppActions,
+    transferRecord: TransferRecord,
+    appActions: AppActions,
 ) {
-    val active = record.status == TransferStatus.Waiting || record.status == TransferStatus.Transferring
-    val receivedUri = record.uri
+    val active = transferRecord.status == TransferStatus.Waiting || transferRecord.status == TransferStatus.Transferring
+    val receivedUri = transferRecord.uri
     val locale = LocalConfiguration.current.locales[0]
-    val color = when (record.status) {
+    val color = when (transferRecord.status) {
         TransferStatus.Completed -> MaterialTheme.colorScheme.primary
         TransferStatus.Failed, TransferStatus.Rejected -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -79,14 +79,14 @@ fun TransferCard(
         shape = RoundedCornerShape(size = 22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         modifier = Modifier.fillMaxWidth().then(
-            other = if (record.status == TransferStatus.Completed &&
+            other = if (transferRecord.status == TransferStatus.Completed &&
                 receivedUri != null &&
-                record.direction == Direction.Receive
+                transferRecord.direction == Direction.Receive
             ) {
                 Modifier.clickable {
-                    actions.openFile(
+                    appActions.openFile(
                         uri = receivedUri,
-                        mimeType = record.mimeType,
+                        mimeType = transferRecord.mimeType,
                     )
                 }
             } else {
@@ -100,7 +100,7 @@ fun TransferCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconTile(
-                    icon = if (record.direction ==
+                    icon = if (transferRecord.direction ==
                         Direction.Send
                     ) {
                         Icons.Outlined.ArrowUpward
@@ -115,13 +115,13 @@ fun TransferCard(
                     verticalArrangement = Arrangement.spacedBy(space = 3.dp),
                 ) {
                     Text(
-                        text = record.fileName,
+                        text = transferRecord.fileName,
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${if (record.direction == Direction.Send) "发给" else "来自"} ${record.peerName}",
+                        text = "${if (transferRecord.direction == Direction.Send) "发给" else "来自"} ${transferRecord.peerName}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -130,7 +130,7 @@ fun TransferCard(
                 }
                 if (active) {
                     IconButton(
-                        onClick = { actions.cancelTransfer(id = record.id) },
+                        onClick = { appActions.cancelTransfer(id = transferRecord.id) },
                         modifier = Modifier.size(size = 40.dp),
                     ) {
                         Icon(
@@ -140,7 +140,7 @@ fun TransferCard(
                     }
                 } else {
                     Icon(
-                        imageVector = if (record.status ==
+                        imageVector = if (transferRecord.status ==
                             TransferStatus.Completed
                         ) {
                             Icons.Outlined.CheckCircle
@@ -155,7 +155,7 @@ fun TransferCard(
             }
             if (active) {
                 LinearProgressIndicator(
-                    progress = { record.progress },
+                    progress = { transferRecord.progress },
                     modifier = Modifier.fillMaxWidth().height(height = 5.dp),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -167,17 +167,17 @@ fun TransferCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = statusLabel(record = record),
+                    text = statusLabel(transferRecord = transferRecord),
                     style = MaterialTheme.typography.labelMedium,
                     color = color,
                 )
                 Text(
                     text = if (active) {
                         "${formatBytes(
-                            bytes = record.transferredBytes,
-                        )} / ${formatBytes(bytes = record.totalBytes)}"
+                            bytes = transferRecord.transferredBytes,
+                        )} / ${formatBytes(bytes = transferRecord.totalBytes)}"
                     } else {
-                        formatBytes(bytes = record.totalBytes)
+                        formatBytes(bytes = transferRecord.totalBytes)
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -189,13 +189,13 @@ fun TransferCard(
                         DateFormat.SHORT,
                         DateFormat.SHORT,
                         locale,
-                    ).format(Date(record.createdAt)),
+                    ).format(Date(transferRecord.createdAt)),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            record.error?.takeIf {
-                record.status == TransferStatus.Failed || record.status == TransferStatus.Rejected
+            transferRecord.error?.takeIf {
+                transferRecord.status == TransferStatus.Failed || transferRecord.status == TransferStatus.Rejected
             }?.let {
                 Text(
                     text = it,
@@ -205,8 +205,8 @@ fun TransferCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (record.status == TransferStatus.Completed && receivedUri != null &&
-                record.direction == Direction.Receive
+            if (transferRecord.status == TransferStatus.Completed && receivedUri != null &&
+                transferRecord.direction == Direction.Receive
             ) {
                 Text(
                     text = "点击打开文件",
@@ -218,9 +218,9 @@ fun TransferCard(
     }
 }
 
-fun statusLabel(record: TransferRecord): String = when (record.status) {
-    TransferStatus.Waiting -> if (record.direction == Direction.Receive) "等待你的确认" else "等待对方确认"
-    TransferStatus.Transferring -> "传输中 · ${(record.progress * 100).toInt()}%"
+fun statusLabel(transferRecord: TransferRecord): String = when (transferRecord.status) {
+    TransferStatus.Waiting -> if (transferRecord.direction == Direction.Receive) "等待你的确认" else "等待对方确认"
+    TransferStatus.Transferring -> "传输中 · ${(transferRecord.progress * 100).toInt()}%"
     TransferStatus.Completed -> "传输完成"
     TransferStatus.Rejected -> "对方已拒绝"
     TransferStatus.Cancelled -> "已取消"

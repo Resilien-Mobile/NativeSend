@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
@@ -28,19 +26,17 @@ import com.baidaidai.nativesend.ui.components.common.settings.SettingDivider
 import com.baidaidai.nativesend.ui.components.common.settings.SettingRow
 import com.baidaidai.nativesend.ui.components.common.settings.SettingSwitch
 import com.baidaidai.nativesend.ui.components.common.settings.SettingsGroup
-import com.baidaidai.nativesend.ui.components.common.themeLabel
 import com.baidaidai.nativesend.ui.components.receiveScreen.ReceiveModeSettings
 import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
 fun SettingScreen(
-    state: AppUiState,
-    actions: AppActions,
+    appUiState: AppUiState,
+    appActions: AppActions,
     showDialog: (String) -> Unit,
-    isExpanded: Boolean = false,
 ) {
-    ScreenContent(isExpanded = isExpanded) {
+    ScreenContent {
         PageHeader(
             title = "设置",
             subtitle = "让 NativeSend 更适合你。",
@@ -50,14 +46,14 @@ fun SettingScreen(
             SettingRow(
                 icon = Icons.Outlined.Smartphone,
                 title = "设备名称",
-                subtitle = state.settings.alias,
+                subtitle = appUiState.appSettings.alias,
                 onClick = { showDialog("alias") },
             )
             SettingDivider()
             SettingRow(
                 icon = Icons.Outlined.Router,
                 title = "网络端口",
-                subtitle = state.settings.port.toString(),
+                subtitle = appUiState.appSettings.port.toString(),
                 onClick = { showDialog("port") },
             )
             SettingDivider()
@@ -65,50 +61,32 @@ fun SettingScreen(
                 icon = Icons.Outlined.Download,
                 title = "允许接收文件",
                 subtitle = when {
-                    state.settings.isForegroundServiceEnabled -> "关闭接收时也会关闭前台服务"
-                    state.settings.shouldSaveAutomatically -> "收到文件后直接保存，无需逐次确认"
+                    appUiState.appSettings.isForegroundServiceEnabled -> "关闭接收时也会关闭前台服务"
+                    appUiState.appSettings.shouldSaveAutomatically -> "收到文件后直接保存，无需逐次确认"
                     else -> "收到文件前仍需手动确认"
                 },
-                checked = state.settings.isReceiveEnabled,
-                onChange = actions::updateReceiveEnabled,
+                checked = appUiState.appSettings.isReceiveEnabled,
+                onChange = appActions::updateReceiveEnabled,
             )
         }
         ReceiveModeSettings(
-            state = state,
-            actions = actions,
+            appUiState = appUiState,
+            appActions = appActions,
         )
-        SettingsGroup(title = "外观") {
-            SettingRow(
-                icon = Icons.Outlined.DarkMode,
-                title = "外观模式",
-                subtitle = themeLabel(mode = state.settings.themeMode),
-                onClick = { showDialog("theme") },
-            )
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                SettingDivider()
-                SettingSwitch(
-                    icon = Icons.Outlined.Palette,
-                    title = "使用壁纸配色",
-                    subtitle = "跟随系统的动态色彩",
-                    checked = state.settings.isDynamicColorEnabled,
-                    onChange = actions::updateDynamicColors,
-                )
-            }
-        }
         SettingsGroup(title = "文件与传输") {
             SettingRow(
                 icon = Icons.Outlined.FolderOpen,
                 title = "保存位置",
-                subtitle = folderLabel(uri = state.settings.saveTreeUri),
-                onClick = actions::chooseSaveFolder,
+                subtitle = folderLabel(uri = appUiState.appSettings.saveTreeUri),
+                onClick = appActions::chooseSaveFolder,
             )
             SettingDivider()
             SettingSwitch(
                 icon = Icons.Outlined.Smartphone,
                 title = "保持屏幕常亮",
                 subtitle = "应用打开时防止屏幕休眠",
-                checked = state.settings.isKeepScreenOnEnabled,
-                onChange = actions::updateKeepScreenOn,
+                checked = appUiState.appSettings.isKeepScreenOnEnabled,
+                onChange = appActions::updateKeepScreenOn,
             )
         }
         SettingsGroup(title = "关于") {

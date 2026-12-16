@@ -10,7 +10,7 @@ data class AppUiState(
     val transferState: TransferState = TransferState(),
     val selectedFiles: List<SharedFile> = emptyList(),
     val history: List<TransferRecord> = emptyList(),
-    val settings: AppSettings = AppSettings(),
+    val appSettings: AppSettings = AppSettings(),
     val isRefreshing: Boolean = false,
     val message: String? = null,
     val hasNetworkPermission: Boolean = true,

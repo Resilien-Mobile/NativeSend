@@ -5,7 +5,7 @@ import com.baidaidai.nativesend.domain.setting.model.ThemeMode
 
 /** User events consumed by the screen ViewModel; platform effects are delivered separately. */
 interface AppActions {
-    fun selectTab(tab: AppTab)
+    fun selectTab(appTab: AppTab)
     fun pickFiles()
     fun pickMedia()
     fun addText(text: String)

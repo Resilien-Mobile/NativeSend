@@ -31,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,13 +52,12 @@ import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
 fun SendScreen(
-    state: AppUiState,
-    actions: AppActions,
+    appUiState: AppUiState,
+    appActions: AppActions,
     showDialog: (String) -> Unit,
     selectPeer: (Peer) -> Unit,
-    isExpanded: Boolean = false,
 ) {
-    ScreenContent(isExpanded = isExpanded) {
+    ScreenContent {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -77,8 +75,8 @@ fun SendScreen(
                 )
             }
             StatusPill(
-                online = state.transferState.isRunning && state.hasNetworkPermission,
-                label = if (state.transferState.isRunning) "本机在线" else "未连接",
+                online = appUiState.transferState.isRunning && appUiState.hasNetworkPermission,
+                label = if (appUiState.transferState.isRunning) "本机在线" else "未连接",
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(space = 8.dp)) {
@@ -103,7 +101,7 @@ fun SendScreen(
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = state.settings.alias,
+                    text = appUiState.appSettings.alias,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -111,12 +109,12 @@ fun SendScreen(
                 )
             }
         }
-        if (!state.hasNetworkPermission) PermissionCard(actions = actions)
+        if (!appUiState.hasNetworkPermission) PermissionCard(appActions = appActions)
         Column(verticalArrangement = Arrangement.spacedBy(space = 14.dp)) {
             SectionHeading(
                 number = "01",
                 title = "选择分享内容",
-                trailing = if (state.selectedFiles.isEmpty()) null else "${state.selectedFiles.size} 个项目",
+                trailing = if (appUiState.selectedFiles.isEmpty()) null else "${appUiState.selectedFiles.size} 个项目",
             )
             Row(horizontalArrangement = Arrangement.spacedBy(space = 12.dp)) {
                 PickTile(
@@ -124,14 +122,14 @@ fun SendScreen(
                     subtitle = "任意格式",
                     icon = Icons.Outlined.FolderOpen,
                     modifier = Modifier.weight(weight = 1f),
-                    onClick = actions::pickFiles,
+                    onClick = appActions::pickFiles,
                 )
                 PickTile(
                     title = "照片",
                     subtitle = "照片与视频",
                     icon = Icons.Outlined.PhotoLibrary,
                     modifier = Modifier.weight(weight = 1f),
-                    onClick = actions::pickMedia,
+                    onClick = appActions::pickMedia,
                 )
                 PickTile(
                     title = "文字",
@@ -141,7 +139,7 @@ fun SendScreen(
                     onClick = { showDialog("text") },
                 )
             }
-            AnimatedVisibility(visible = state.selectedFiles.isNotEmpty()) {
+            AnimatedVisibility(visible = appUiState.selectedFiles.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(size = 24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -156,14 +154,14 @@ fun SendScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "待发送 · ${formatBytes(bytes = state.selectedFiles.sumOf { it.size })}",
+                                text = "待发送 · ${formatBytes(bytes = appUiState.selectedFiles.sumOf { it.size })}",
                                 modifier = Modifier.weight(weight = 1f),
                                 style = MaterialTheme.typography.labelLarge,
                             )
-                            TextButton(onClick = actions::clearSelection) { Text(text = "清空") }
+                            TextButton(onClick = appActions::clearSelection) { Text(text = "清空") }
                         }
-                        state.selectedFiles.forEach { file ->
-                            SelectedFileRow(file = file) { actions.removeFile(id = file.id) }
+                        appUiState.selectedFiles.forEach { sharedFile ->
+                            SelectedFileRow(sharedFile = sharedFile) { appActions.removeFile(id = sharedFile.id) }
                         }
                         Spacer(modifier = Modifier.height(height = 8.dp))
                     }
@@ -174,8 +172,8 @@ fun SendScreen(
             SectionHeading(
                 number = "02",
                 title = "选择附近设备",
-                trailing = if (state.transferState.peers.isNotEmpty()) {
-                    "${state.transferState.peers.size} 台设备"
+                trailing = if (appUiState.transferState.peers.isNotEmpty()) {
+                    "${appUiState.transferState.peers.size} 台设备"
                 } else {
                     null
                 },
@@ -191,11 +189,11 @@ fun SendScreen(
                     modifier = Modifier.weight(weight = 1f),
                 )
                 TextButton(
-                    onClick = actions::refresh,
-                    enabled = !state.isRefreshing && state.hasNetworkPermission,
+                    onClick = appActions::refresh,
+                    enabled = !appUiState.isRefreshing && appUiState.hasNetworkPermission,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    if (state.isRefreshing) {
+                    if (appUiState.isRefreshing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(size = 16.dp),
                             strokeWidth = 2.dp,
@@ -208,10 +206,10 @@ fun SendScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(width = 5.dp))
-                    Text(text = if (state.isRefreshing) "搜索中" else "刷新")
+                    Text(text = if (appUiState.isRefreshing) "搜索中" else "刷新")
                 }
             }
-            if (state.transferState.peers.isEmpty()) {
+            if (appUiState.transferState.peers.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(size = 28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -227,10 +225,10 @@ fun SendScreen(
                     ) {
                         RadarGraphic(
                             modifier = Modifier.size(size = 120.dp),
-                            active = state.transferState.isRunning,
+                            active = appUiState.transferState.isRunning,
                         )
                         Text(
-                            text = if (state.isRefreshing) "正在寻找附近的设备…" else "等待附近设备出现",
+                            text = if (appUiState.isRefreshing) "正在寻找附近的设备…" else "等待附近设备出现",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
@@ -241,7 +239,7 @@ fun SendScreen(
                         )
                         TextButton(
                             onClick = { showDialog("connect") },
-                            enabled = state.hasNetworkPermission,
+                            enabled = appUiState.hasNetworkPermission,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Link,
@@ -254,15 +252,15 @@ fun SendScreen(
                     }
                 }
             } else {
-                state.transferState.peers.forEach { peer ->
+                appUiState.transferState.peers.forEach { peer ->
                     PeerCard(
                         peer = peer,
-                        canSend = state.selectedFiles.isNotEmpty(),
+                        canSend = appUiState.selectedFiles.isNotEmpty(),
                     ) {
-                        if (state.selectedFiles.isNotEmpty()) selectPeer(peer) else showDialog("textHint")
+                        if (appUiState.selectedFiles.isNotEmpty()) selectPeer(peer) else showDialog("textHint")
                     }
                 }
-                if (state.selectedFiles.isEmpty()) {
+                if (appUiState.selectedFiles.isEmpty()) {
                     Text(
                         text = "先选择文件、照片或文字，再点击设备发送。",
                         style = MaterialTheme.typography.bodySmall,
@@ -281,8 +279,8 @@ fun SendScreen(
             }
         }
         ActiveTransfers(
-            state = state,
-            actions = actions,
+            appUiState = appUiState,
+            appActions = appActions,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),

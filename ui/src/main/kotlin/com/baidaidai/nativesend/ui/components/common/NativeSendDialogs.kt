@@ -1,12 +1,8 @@
 package com.baidaidai.nativesend.ui.components.common
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,7 +15,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,30 +22,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.peer.model.Peer
-import com.baidaidai.nativesend.domain.setting.model.ThemeMode
 import com.baidaidai.nativesend.ui.uistate.AppActions
 import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
 fun NativeSendDialogs(
-    state: AppUiState,
-    actions: AppActions,
+    appUiState: AppUiState,
+    appActions: AppActions,
     dialog: String?,
     onDialogChange: (String?) -> Unit,
     sendPeer: Peer?,
     onSendPeerChange: (Peer?) -> Unit,
 ) {
-    state.transferState.incoming?.let { request ->
+    appUiState.transferState.incoming?.let { request ->
         AlertDialog(
             onDismissRequest = {
-                actions.respondToRequest(
+                appActions.respondToRequest(
                     id = request.id,
                     accept = false,
                 )
@@ -89,7 +82,7 @@ fun NativeSendDialogs(
             },
             confirmButton = {
                 Button(onClick = {
-                    actions.respondToRequest(
+                    appActions.respondToRequest(
                         id = request.id,
                         accept = true,
                     )
@@ -97,7 +90,7 @@ fun NativeSendDialogs(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    actions.respondToRequest(
+                    appActions.respondToRequest(
                         id = request.id,
                         accept = false,
                     )
@@ -119,8 +112,8 @@ fun NativeSendDialogs(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(space = 16.dp)) {
                     Text(
-                        text = "${state.selectedFiles.size} 个项目 · ${formatBytes(
-                            bytes = state.selectedFiles.sumOf {
+                        text = "${appUiState.selectedFiles.size} 个项目 · ${formatBytes(
+                            bytes = appUiState.selectedFiles.sumOf {
                                 it.size
                             },
                         )}",
@@ -150,13 +143,13 @@ fun NativeSendDialogs(
             confirmButton = {
                 Button(
                     onClick = {
-                        actions.send(
+                        appActions.send(
                             peer = peer,
                             pin = pin.ifBlank { null },
                         )
                         onSendPeerChange(null)
                     },
-                    enabled = state.selectedFiles.isNotEmpty(),
+                    enabled = appUiState.selectedFiles.isNotEmpty(),
                 ) { Text(text = "开始发送") }
             },
             dismissButton = { TextButton(onClick = { onSendPeerChange(null) }) { Text(text = "取消") } },
@@ -170,7 +163,7 @@ fun NativeSendDialogs(
             multiline = true,
             onDismiss = { onDialogChange(null) },
         ) { text ->
-            actions.addText(text = text)
+            appActions.addText(text = text)
             onDialogChange(null)
         }
         "connect" -> TextInputDialog(
@@ -180,67 +173,40 @@ fun NativeSendDialogs(
             helper = "例如 192.168.1.10:53317。设备需在同一局域网。",
             onDismiss = { onDialogChange(null) },
         ) { address ->
-            actions.connect(address = address)
+            appActions.connect(address = address)
             onDialogChange(null)
         }
         "alias" -> TextInputDialog(
             title = "设备名称",
             label = "在附近设备中显示的名称",
             confirm = "保存",
-            initial = state.settings.alias,
+            initial = appUiState.appSettings.alias,
             maxLength = 40,
             onDismiss = { onDialogChange(null) },
         ) { name ->
-            actions.updateAlias(alias = name)
+            appActions.updateAlias(alias = name)
             onDialogChange(null)
         }
         "port" -> TextInputDialog(
             title = "网络端口",
             label = "端口",
             confirm = "保存",
-            initial = state.settings.port.toString(),
+            initial = appUiState.appSettings.port.toString(),
             number = true,
             helper = "默认 53317。更改后会重新启动本机服务。",
             valid = { it.toIntOrNull() in 1024..65535 },
             onDismiss = { onDialogChange(null) },
         ) { port ->
-            actions.updatePort(port = port.toInt())
+            appActions.updatePort(port = port.toInt())
             onDialogChange(null)
         }
-        "theme" -> AlertDialog(
-            onDismissRequest = { onDialogChange(null) },
-            title = { Text(text = "外观") },
-            text = {
-                Column {
-                    ThemeMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                actions.updateTheme(mode = mode)
-                                onDialogChange(null)
-                            }.padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = state.settings.themeMode == mode,
-                                onClick = null,
-                            )
-                            Text(
-                                text = themeLabel(mode = mode),
-                                modifier = Modifier.padding(start = 16.dp),
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { onDialogChange(null) }) { Text(text = "关闭") } },
-        )
         "clearHistory" -> AlertDialog(
             onDismissRequest = { onDialogChange(null) },
             title = { Text(text = "清空传输记录？") },
             text = { Text(text = "已接收的文件会保留。正在进行的传输不会被取消。") },
             confirmButton = {
                 TextButton(onClick = {
-                    actions.clearHistory()
+                    appActions.clearHistory()
                     onDialogChange(null)
                 }) { Text(text = "清空记录") }
             },

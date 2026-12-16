@@ -23,7 +23,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,30 +41,31 @@ import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
 fun ReceiveScreen(
-    state: AppUiState,
-    actions: AppActions,
-    isExpanded: Boolean = false,
+    appUiState: AppUiState,
+    appActions: AppActions,
 ) {
-    ScreenContent(isExpanded = isExpanded) {
+    ScreenContent {
         PageHeader(
             title = "接收",
             subtitle = "让分享，来到你身边。",
             icon = Icons.Outlined.Download,
         )
-        if (!state.hasNetworkPermission) PermissionCard(actions = actions)
-        val ready = state.transferState.isRunning && state.settings.isReceiveEnabled && state.hasNetworkPermission
-        val serviceStarting = state.settings.isForegroundServiceEnabled && !state.isForegroundServiceRunning
+        if (!appUiState.hasNetworkPermission) PermissionCard(appActions = appActions)
+        val ready = appUiState.transferState.isRunning &&
+            appUiState.appSettings.isReceiveEnabled &&
+            appUiState.hasNetworkPermission
+        val serviceStarting = appUiState.appSettings.isForegroundServiceEnabled && !appUiState.isForegroundServiceRunning
         val headline = when {
-            !state.settings.isReceiveEnabled -> "接收已暂停"
+            !appUiState.appSettings.isReceiveEnabled -> "接收已暂停"
             serviceStarting -> "正在启动前台服务"
-            ready && state.isForegroundServiceRunning -> "服务器接收已开启"
-            ready && state.settings.shouldSaveAutomatically -> "自动保存已开启"
+            ready && appUiState.isForegroundServiceRunning -> "服务器接收已开启"
+            ready && appUiState.appSettings.shouldSaveAutomatically -> "自动保存已开启"
             ready -> "已准备好接收"
             else -> "正在等待网络"
         }
         val description = when {
             serviceStarting -> "服务启动后将持续在后台接收，\n收到文件后直接保存。"
-            ready && state.settings.shouldSaveAutomatically -> "在其他设备选择下面的名称，\n收到的文件会直接保存到指定位置。"
+            ready && appUiState.appSettings.shouldSaveAutomatically -> "在其他设备选择下面的名称，\n收到的文件会直接保存到指定位置。"
             ready -> "在其他设备选择下面的名称，\n收到请求后在此确认。"
             else -> "开启接收并连接局域网，\n即可接收身边设备发来的文件。"
         }
@@ -113,7 +113,7 @@ fun ReceiveScreen(
                             modifier = Modifier.size(size = 22.dp),
                         )
                         Text(
-                            text = state.settings.alias,
+                            text = appUiState.appSettings.alias,
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
@@ -141,10 +141,10 @@ fun ReceiveScreen(
                         )
                         SelectionContainer {
                             Text(
-                                text = if (state.transferState.localIp.isBlank()) {
+                                text = if (appUiState.transferState.localIp.isBlank()) {
                                     "暂无局域网连接"
                                 } else {
-                                    "${state.transferState.localIp}:${state.settings.port}"
+                                    "${appUiState.transferState.localIp}:${appUiState.appSettings.port}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
@@ -170,37 +170,37 @@ fun ReceiveScreen(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            text = folderLabel(uri = state.settings.saveTreeUri),
+                            text = folderLabel(uri = appUiState.appSettings.saveTreeUri),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    TextButton(onClick = actions::chooseSaveFolder) { Text(text = "更改") }
+                    TextButton(onClick = appActions::chooseSaveFolder) { Text(text = "更改") }
                 }
             }
         }
         ReceiveModeSettings(
-            state = state,
-            actions = actions,
+            appUiState = appUiState,
+            appActions = appActions,
         )
         ActiveTransfers(
-            state = state,
-            actions = actions,
+            appUiState = appUiState,
+            appActions = appActions,
         )
         when {
-            state.isForegroundServiceRunning -> InfoCard(
+            appUiState.isForegroundServiceRunning -> InfoCard(
                 icon = Icons.Outlined.Router,
                 title = "前台服务运行中",
-                text = "离开应用后仍会接收文件，并直接保存到${folderLabel(uri = state.settings.saveTreeUri)}。可在通知中停止服务。",
+                text = "离开应用后仍会接收文件，并直接保存到${folderLabel(uri = appUiState.appSettings.saveTreeUri)}。可在通知中停止服务。",
             )
-            state.settings.isForegroundServiceEnabled -> InfoCard(
+            appUiState.appSettings.isForegroundServiceEnabled -> InfoCard(
                 icon = Icons.Outlined.Router,
                 title = "正在准备后台接收",
                 text = "服务启动后会显示常驻通知。收到文件后直接保存，无需打开应用确认。",
             )
-            state.settings.isAutoSaveEnabled -> InfoCard(
+            appUiState.appSettings.isAutoSaveEnabled -> InfoCard(
                 icon = Icons.Outlined.FolderOpen,
                 title = "文件自动保存",
                 text = "收到文件后直接保存到指定位置，无需逐次确认。前台服务关闭时，请保持应用打开以接收文件。",

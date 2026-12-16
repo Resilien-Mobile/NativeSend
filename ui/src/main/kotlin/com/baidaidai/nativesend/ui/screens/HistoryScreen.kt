@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
@@ -38,12 +37,11 @@ import com.baidaidai.nativesend.ui.uistate.AppUiState
 
 @Composable
 fun HistoryScreen(
-    state: AppUiState,
-    actions: AppActions,
+    appUiState: AppUiState,
+    appActions: AppActions,
     clear: () -> Unit,
-    isExpanded: Boolean = false,
 ) {
-    ScreenContent(isExpanded = isExpanded) {
+    ScreenContent {
         var filter by rememberSaveable { mutableStateOf(value = "all") }
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(weight = 1f)) {
@@ -55,7 +53,7 @@ fun HistoryScreen(
             }
             IconButton(
                 onClick = clear,
-                enabled = state.history.isNotEmpty(),
+                enabled = appUiState.history.isNotEmpty(),
                 modifier = Modifier.padding(top = 4.dp),
             ) {
                 Icon(
@@ -97,7 +95,7 @@ fun HistoryScreen(
                 )
             }
         }
-        val records = state.history.filter {
+        val records = appUiState.history.filter {
             filter == "all" || (filter == "send" && it.direction == Direction.Send) ||
                 (filter == "receive" && it.direction == Direction.Receive)
         }
@@ -129,10 +127,10 @@ fun HistoryScreen(
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(space = 12.dp)) {
-                records.forEach { record ->
+                records.forEach { transferRecord ->
                     TransferCard(
-                        record = record,
-                        actions = actions,
+                        transferRecord = transferRecord,
+                        appActions = appActions,
                     )
                 }
             }

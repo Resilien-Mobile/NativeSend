@@ -1,13 +1,6 @@
 package com.baidaidai.nativesend.ui.components.common
 
-import com.baidaidai.nativesend.domain.setting.model.ThemeMode
 import java.util.Locale
-
-fun themeLabel(mode: ThemeMode): String = when (mode) {
-    ThemeMode.System -> "跟随系统"
-    ThemeMode.Light -> "浅色"
-    ThemeMode.Dark -> "深色"
-}
 
 fun folderLabel(uri: String?): String = uri?.let {
     android.net.Uri.decode(it.substringAfterLast(delimiter = '/'))
