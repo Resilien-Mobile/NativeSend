@@ -34,15 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.ui.components.common.ActiveTransfers
-import com.baidaidai.nativesend.ui.components.common.BrandMark
 import com.baidaidai.nativesend.ui.components.common.PermissionCard
 import com.baidaidai.nativesend.ui.components.common.RadarGraphic
 import com.baidaidai.nativesend.ui.components.common.ScreenContent
 import com.baidaidai.nativesend.ui.components.common.SectionHeading
-import com.baidaidai.nativesend.ui.components.common.StatusPill
 import com.baidaidai.nativesend.ui.components.common.formatBytes
 import com.baidaidai.nativesend.ui.components.sendScreen.PeerCard
 import com.baidaidai.nativesend.ui.components.sendScreen.PickTile
@@ -58,27 +55,6 @@ fun SendScreen(
     selectPeer: (Peer) -> Unit,
 ) {
     ScreenContent {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(space = 10.dp),
-            ) {
-                BrandMark(modifier = Modifier.size(size = 34.dp))
-                Text(
-                    text = "NativeSend",
-                    style = MaterialTheme.typography.titleLarge,
-                    letterSpacing = (-0.8).sp,
-                )
-            }
-            StatusPill(
-                online = appUiState.transferState.isRunning && appUiState.hasNetworkPermission,
-                label = if (appUiState.transferState.isRunning) "本机在线" else "未连接",
-            )
-        }
         Column(verticalArrangement = Arrangement.spacedBy(space = 8.dp)) {
             Text(
                 text = "好东西，\n即刻分享。",

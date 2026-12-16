@@ -13,11 +13,13 @@
 - 流式读写文件，展示传输进度，支持取消；传输失败会清理未完成的接收文件。
 - 默认保存到 `Download/NativeSend`，也可通过系统目录选择器指定接收位置。
 - 本地保存传输历史及设置，支持打开已接收文件、清除历史、修改设备名及端口。
-- 跟随系统明暗的 Material 3 默认配色、固定底部导航、单栏布局和接收状态通知。
+- 跟随系统明暗的 Material 3 默认配色、随内容滚动折叠的 Expressive 大标题顶部应用栏、固定底部导航、单栏布局和接收状态通知。
 
 ## 构建与运行
 
 需要 JDK 21、Android SDK 37 和网络连接以下载 Gradle 依赖。最低支持 Android 9（API 28），目标版本为 Android 17（API 37）。本地 SDK 路径由 `local.properties` 配置。
+
+Material 3 显式使用 `1.5.0`，以使用公开的 Expressive `LargeFlexibleTopAppBar` API。
 
 ```bash
 ./gradlew :app:assembleDebug
@@ -84,13 +86,15 @@ service/         显式开启的 connectedDevice 前台接收服务
 
 模块职责与依赖方向对齐本地 RootLessStore，使用 `src/main/kotlin`、领域分包、Repository/Gateway 接口、`Provide*Module` Hilt 绑定及独立 UseCase。参考项目的 `illusioncube` 属于其插件业务，NativeSend 不建立空壳对应模块。完整映射与依赖图见 [架构说明](docs/architecture.md)，参数排版、命名与组件约定见 [代码风格](docs/code-style.md)。
 
-Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调用逐参数换行；IDE 规则由根目录 `.editorconfig` 配置。UI 提取页面容器、标题、传输卡片、权限提示、文字输入弹窗和接收模式组；跨接收页与设置页复用的设置控件位于 `ui.components.common.settings`。
+Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调用逐参数换行；IDE 规则由根目录 `.editorconfig` 配置。UI 提取页面容器、可折叠顶部应用栏、传输卡片、权限提示、文字输入弹窗和接收模式组；各页的 `NecessaryComponents` 对象集中提供对应功能组件，跨接收页与设置页复用的设置控件位于 `ui.components.common.settings`。
 
 UI 通过不可变状态和事件接口与 ViewModel 协作；`NativeSendViewModel` 通过 `appUiState` 和 `uiEffects` 暴露状态与事件，并注入 UseCase。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置和有限长度的传输记录保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并负责启动和传入 Intent 的分派。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendViewModel>()` 从 Activity 的 ViewModelStore 和 Hilt 默认 Factory 获取同一 `nativeSendViewModel`，集中承载 Navigation3、固定底部 `NavigationBar` 和 Material 3 `Scaffold`，页面使用普通单栏布局。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理，授权流程标记通过 `rememberSaveable` 保留；状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 
 导航栈由 `NativeSendLayout` 独占，以 `SendScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `icon` 显示信息，无需转换枚举。四个底部页面均为同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，通知经记录校验后尝试打开文件，这两种入口均不自动切换页面。
+
+四个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。各页的顶部栏动作保留；历史页清空记录的确认弹窗 `activeDialog` 状态仍由 Layout 管理。
 
 协议实现包括 `info`、`register`、`prepare-upload`、`upload`、`cancel`，接收时校验会话、来源地址、文件 token、长度及可选的 SHA-256 文件校验值。自动保存模式只跳过人工确认，仍保留这些协议校验和失败文件清理。未实现浏览器分享 / Download API，发现报文将 `download` 声明为 `false`。当前不支持断点续传、接收端 PIN 或文件夹递归选择。组播发现受网络环境限制，手动连接可作为补充。
 

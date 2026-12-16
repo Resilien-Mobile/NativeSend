@@ -24,38 +24,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun PageHeader(
-    title: String,
-    subtitle: String,
-    icon: ImageVector?,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(space = 8.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineLarge,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (icon != null) {
-            IconTile(
-                icon = icon,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(size = 48.dp),
-            )
-        }
-    }
-}
-
-@Composable
 fun SectionHeading(
     number: String?,
     title: String,

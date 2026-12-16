@@ -10,7 +10,6 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Router
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.ui.components.common.BrandMark
-import com.baidaidai.nativesend.ui.components.common.PageHeader
 import com.baidaidai.nativesend.ui.components.common.ScreenContent
 import com.baidaidai.nativesend.ui.components.common.folderLabel
 import com.baidaidai.nativesend.ui.components.common.settings.SettingDivider
@@ -37,11 +35,6 @@ fun SettingScreen(
     showDialog: (String) -> Unit,
 ) {
     ScreenContent {
-        PageHeader(
-            title = "设置",
-            subtitle = "让 NativeSend 更适合你。",
-            icon = Icons.Outlined.Settings,
-        )
         SettingsGroup(title = "设备与网络") {
             SettingRow(
                 icon = Icons.Outlined.Smartphone,

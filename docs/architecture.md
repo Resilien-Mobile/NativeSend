@@ -61,7 +61,8 @@ application/
   file/, setting/, transfer/, notification/, runtime/
 ui/
   layout/        NativeSendLayout and NativeSendPlatformEffects
-  model/, uistate/, screens/, components/, navigation/
+  components/    shared controls and feature NecessaryComponents objects
+  model/, uistate/, screens/, navigation/
 service/receiver/ TransferService
 ```
 
@@ -69,11 +70,15 @@ The domain keeps file references as URI strings. Android `Context`, `ContentReso
 
 `AppActions`, `AppUiState` and `UiEffect` are presentation contracts in `ui.uistate`. Presentation parameters use the complete names `nativeSendViewModel`, `appUiState`, `appActions` and `appSettings`. `NativeSendViewModel` exposes its public streams as `appUiState` and `uiEffects` and receives use cases through its constructor. It does not retrieve an application container or instantiate repositories and network engines.
 
+The Material 3 dependency explicitly uses version `1.5.0` for the public Expressive `LargeFlexibleTopAppBar` API.
+
 ## Compose entry and Android effects
 
 `MainActivity` initializes the Android host, enables edge-to-edge display and dispatches incoming share and notification intents. Its composition selects the official Material 3 `lightColorScheme()` or `darkColorScheme()` using `isSystemInDarkTheme()` and passes that scheme to `MaterialTheme` around `NativeSendLayout()`. It does not register Compose launchers, collect presentation state or construct navigation and screen content.
 
 `ui.layout.NativeSendLayout` is the single layout implementation. Its `nativeSendViewModel` parameter defaults to `viewModel<NativeSendViewModel>()`, using the host Activity's ViewModelStore and Hilt-aware default factory to obtain the same instance used for intent handling. It collects `nativeSendViewModel.appUiState` and owns the Navigation3 back stack, `NavDisplay`, a fixed bottom `NavigationBar` and Material 3 `Scaffold`. Feature screens receive `appUiState` and `appActions` and render ordinary single-column destination content. There is no width-based expanded-layout state, navigation rail, internal theme wrapper, parallel rendering overload or separate navigation scaffold file.
+
+Each feature's `NecessaryComponents` object provides its corresponding `SendScreenTopAppBar`, `ReceiveScreenTopAppBar`, `HistoryScreenTopAppBar` or `SettingScreenTopAppBar`, implemented with the Material 3 Expressive `LargeFlexibleTopAppBar`. `NativeSendLayout` selects the appropriate bar by the current navigation key in `Scaffold.topBar`. Inside `key(currentNavigationKey)`, the layout creates `TopAppBarDefaults.exitUntilCollapsedScrollBehavior()`, connects its `nestedScrollConnection` to the `Scaffold` modifier and passes that same `scrollBehavior` instance to the selected bar. The four bar components only receive and forward the behavior; screen bodies keep their existing vertical scrolling content and do not own app-bar state. Upward scrolling collapses the bar; pulling down after the content reaches the top expands it, with fling and snap behavior. Switching peer root pages creates a fresh expanded state in the new key scope, synchronized with that page's content. The bars retain their page actions. The history clear action lives in `HistoryScreenTopAppBar`, while the layout owns `activeDialog` and the confirmation dialog. Shared controls remain in `components.common`, with shared settings controls in `components.common.settings`; feature components stay with their feature's `NecessaryComponents` object.
 
 The layout exclusively owns its `NavBackStack`, initialized with `SendScreenKey`. `NativeSendNavigationKey` also declares the bottom-navigation `title` and `icon`; the four serializable destination objects implement them with computed getters rather than serialized backing fields. Bottom navigation uses `List<NativeSendNavigationKey>` directly for display and comparison, without a conversion enum. All four destinations are peer root pages: selecting the current key does nothing; selecting a different key clears the stack and adds that key, leaving only the current destination. The back callback directly invokes `removeLastOrNull()`, and the current destination comes from this stack. Incoming shares add pending send content, and receive-completion notifications attempt to open a file after record lookup; these entry points do not change the navigation stack.
 

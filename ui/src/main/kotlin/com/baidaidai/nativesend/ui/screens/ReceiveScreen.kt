@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Shield
@@ -29,7 +28,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.ui.components.common.ActiveTransfers
 import com.baidaidai.nativesend.ui.components.common.InfoCard
-import com.baidaidai.nativesend.ui.components.common.PageHeader
 import com.baidaidai.nativesend.ui.components.common.PermissionCard
 import com.baidaidai.nativesend.ui.components.common.RadarGraphic
 import com.baidaidai.nativesend.ui.components.common.ScreenContent
@@ -45,11 +43,6 @@ fun ReceiveScreen(
     appActions: AppActions,
 ) {
     ScreenContent {
-        PageHeader(
-            title = "接收",
-            subtitle = "让分享，来到你身边。",
-            icon = Icons.Outlined.Download,
-        )
         if (!appUiState.hasNetworkPermission) PermissionCard(appActions = appActions)
         val ready = appUiState.transferState.isRunning &&
             appUiState.appSettings.isReceiveEnabled &&

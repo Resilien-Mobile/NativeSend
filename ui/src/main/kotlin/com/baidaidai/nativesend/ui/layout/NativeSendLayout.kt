@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -14,14 +15,17 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.entryProvider
@@ -29,6 +33,10 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.ui.components.common.NativeSendDialogs
+import com.baidaidai.nativesend.ui.components.historyScreen.HistoryScreenNecessaryComponents
+import com.baidaidai.nativesend.ui.components.receiveScreen.ReceiveScreenNecessaryComponents
+import com.baidaidai.nativesend.ui.components.sendScreen.SendScreenNecessaryComponents
+import com.baidaidai.nativesend.ui.components.settingScreen.SettingScreenNecessaryComponents
 import com.baidaidai.nativesend.ui.model.NativeSendViewModel
 import com.baidaidai.nativesend.ui.navigation.`interface`.NativeSendNavigationKey
 import com.baidaidai.nativesend.ui.navigation.model.HistoryScreenKey
@@ -44,6 +52,7 @@ import com.baidaidai.nativesend.ui.screens.SettingScreen
 import com.baidaidai.nativesend.ui.uistate.PeerStateSaver
 
 // 应用布局统一管理状态、平台集成和导航。
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NativeSendLayout(
     nativeSendViewModel: NativeSendViewModel = viewModel<NativeSendViewModel>(),
@@ -58,12 +67,18 @@ fun NativeSendLayout(
 
     // 导航状态
     val navigationBackStack = rememberNavBackStack(SendScreenKey)
+    val currentNavigationKey = navigationBackStack.lastOrNull()
     val bottomNavigationKeys = listOf(
         SendScreenKey,
         ReceiveScreenKey,
         HistoryScreenKey,
         SettingScreenKey,
     )
+
+    // 顶部栏滚动
+    val topAppBarScrollBehavior = key(currentNavigationKey) {
+        TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    }
 
     // 页面副作用
     LaunchedEffect(key1 = appUiState.message) {
@@ -84,14 +99,37 @@ fun NativeSendLayout(
 
     // 布局渲染
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(
+                connection = topAppBarScrollBehavior.nestedScrollConnection,
+            ),
         contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            when (currentNavigationKey) {
+                SendScreenKey -> SendScreenNecessaryComponents.SendScreenTopAppBar(
+                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                    isDeviceOnline = appUiState.transferState.isRunning && appUiState.hasNetworkPermission,
+                )
+                ReceiveScreenKey -> ReceiveScreenNecessaryComponents.ReceiveScreenTopAppBar(
+                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                )
+                HistoryScreenKey -> HistoryScreenNecessaryComponents.HistoryScreenTopAppBar(
+                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                    isClearHistoryEnabled = appUiState.history.isNotEmpty(),
+                    onClearHistoryClick = { activeDialog = "clearHistory" },
+                )
+                SettingScreenKey -> SettingScreenNecessaryComponents.SettingScreenTopAppBar(
+                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                 bottomNavigationKeys.forEach { nativeSendNavigationKey ->
                     NavigationBarItem(
-                        selected = navigationBackStack.lastOrNull() == nativeSendNavigationKey,
+                        selected = currentNavigationKey == nativeSendNavigationKey,
                         onClick = {
                             if (navigationBackStack.lastOrNull() != nativeSendNavigationKey) {
                                 navigationBackStack.clear()
@@ -139,7 +177,6 @@ fun NativeSendLayout(
                         HistoryScreen(
                             appUiState = appUiState,
                             appActions = nativeSendViewModel,
-                            clear = { activeDialog = "clearHistory" },
                         )
                     }
                     entry<SettingScreenKey> {
