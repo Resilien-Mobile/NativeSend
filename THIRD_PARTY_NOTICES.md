@@ -1,5 +1,27 @@
 # Third-party notices
 
+## Ktor HTTP client and server
+
+NativeSend uses Ktor `3.6.3` for its HTTP transport: the Android client engine,
+the Netty server engine, and Ktor's core and streaming I/O modules. These are
+library dependencies; NativeSend does not copy the Ktor implementation into its
+source tree.
+
+- Project: [Ktor](https://github.com/ktorio/ktor)
+- Version: `3.6.3`
+- License: [Apache License, version 2.0](https://github.com/ktorio/ktor/blob/3.6.3/LICENSE)
+
+## Netty HTTPS server engine
+
+The Ktor server engine uses Netty for HTTPS connections and streamed request
+processing. Its version is supplied by the Ktor dependency metadata.
+Android optimized builds also use `netty-tcnative-classes:2.0.86.Final` for the
+Java types referenced by Netty; no tcnative native binary is packaged.
+
+- Project: [Netty](https://github.com/netty/netty)
+- License: [Apache License, version 2.0](https://github.com/netty/netty/blob/netty-4.2.22.Final/LICENSE.txt)
+- Additional upstream notices: [Netty NOTICE.txt](https://github.com/netty/netty/blob/netty-4.2.22.Final/NOTICE.txt)
+
 ## SukiSU Nova Material floating bottom bar
 
 `ui/components/common/FloatingNavigationBar.kt` adapts the ordinary Material

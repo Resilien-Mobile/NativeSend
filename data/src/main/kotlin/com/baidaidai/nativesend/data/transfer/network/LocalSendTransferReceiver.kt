@@ -1,0 +1,810 @@
+package com.baidaidai.nativesend.data.transfer.network
+
+import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.transfer.error.TransferError
+import com.baidaidai.nativesend.domain.transfer.model.Direction
+import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
+import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
+import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
+import com.github.michaelbull.result.fold
+import com.github.michaelbull.result.onErr
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+private const val MAX_INCOMING_FILES_PER_SESSION = 500
+private const val MAX_INCOMING_FILE_ID_LENGTH = 256
+private const val MAX_INCOMING_FILE_NAME_LENGTH = 4096
+private const val RECEIVING_SESSION_CLEANUP_INTERVAL_MILLIS = 30_000L
+private val incomingChecksumPattern = Regex(pattern = "[0-9a-f]{64}")
+
+/**
+ * 管理接收审批、临时凭据与逐文件会话状态，将正文写入交给独立文件写入器。
+ *
+ * @param applicationScope 承载接收会话过期检查，生命周期由引擎启动和停止控制。
+ * @param protocolCodec 解析请求元数据并生成 LocalSend 状态响应。
+ * @param transferStateStore 发布审批请求、逐文件记录、已收到文件和独立错误事件。
+ * @param incomingFileWriter 在授权成功后流式保存正文并验证长度和校验值。
+ * @param loadAppSettings 每次审批或接收策略检查时读取最新设置，支持运行中开关自动保存和接收。
+ * @param loadLocalCertificateFingerprint 读取本机指纹，记住发送端信息时用于排除自身设备。
+ */
+internal class LocalSendTransferReceiver(
+    private val applicationScope: CoroutineScope,
+    private val protocolCodec: LocalSendProtocolCodec,
+    private val transferStateStore: LocalSendTransferStateStore,
+    private val incomingFileWriter: LocalSendIncomingFileWriter,
+    private val loadAppSettings: () -> AppSettings,
+    private val loadLocalCertificateFingerprint: () -> String,
+) {
+
+    // 会话注册、审批与单文件占用
+    private val receivingSessionLock = Any()
+    private val receivingSessions = ConcurrentHashMap<String, IncomingTransferSession>()
+    private var isAcceptingIncomingTransfers = true
+
+    // 过期回收任务
+    private var sessionExpirationJob: Job? = null
+
+    // 接收协商与文件上传入口
+    /**
+     * 解码发送清单并等待审批，接受后建立记录并向发送方返回会话与文件令牌。
+     *
+     * @param httpRequest prepare-upload 请求；正文包含发送端身份及文件清单，真实来源 IP 用于后续上传授权。
+     * @return 接受后返回包含会话和逐文件令牌的 200 响应；接收关闭、拒绝或超时返回 403，已有批次占用时返回 409。
+     */
+    suspend fun prepareIncomingTransfer(
+        httpRequest: LocalSendHttpRequest
+    ): LocalSendHttpResponse {
+
+        if (!loadAppSettings()
+                .isReceiveEnabled) {
+
+            return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "已暂停接收",
+            )
+
+        }
+        val receivingSession = decodeIncomingTransferSession(httpRequest = httpRequest)
+        publishReceivingSessionOrReject(receivingSession = receivingSession)
+            ?.let { rejectionResponse ->
+
+                return rejectionResponse
+
+            }
+        transferStateStore.rememberDiscoveredPeer(
+            discoveredPeer = receivingSession.sendingPeer,
+            localCertificateFingerprint = loadLocalCertificateFingerprint(),
+        )
+        val isAccepted = awaitIncomingTransferApproval(receivingSession = receivingSession)
+        if (!isAccepted || receivingSession.isCancelled.get() || !loadAppSettings()
+                .isReceiveEnabled) {
+
+            cancelReceivingSession(receivingSession = receivingSession)
+            return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "接收方拒绝或请求已超时",
+            )
+
+        }
+        createIncomingTransferRecords(receivingSession = receivingSession)
+        return createAcceptedSessionResponse(receivingSession = receivingSession)
+
+    }
+
+    /**
+     * 校验文件上传的会话、审批、来源和令牌，只向写入器交付一次被授权的文件。
+     *
+     * @param httpRequest upload 请求，需提供有效 sessionId、fileId、token 和原发送端 IP；正文仅在取得独占上传资格后读取。
+     * @return 保存完成并发布收到文件事件后返回 200；授权失败为 403、文件不存在为 400、重复上传为 409，写入失败按原因映射错误响应。
+     */
+    suspend fun receiveUploadedFile(
+        httpRequest: LocalSendHttpRequest
+    ): LocalSendHttpResponse {
+
+        val sessionId = protocolCodec.requireQueryParameter(
+            httpRequest = httpRequest,
+            parameterName = "sessionId",
+        )
+        val sharedFileId = protocolCodec.requireQueryParameter(
+            httpRequest = httpRequest,
+            parameterName = "fileId",
+        )
+        val uploadToken = protocolCodec.requireQueryParameter(
+            httpRequest = httpRequest,
+            parameterName = "token",
+        )
+        val receivingSession = receivingSessions[sessionId]
+            ?: return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "无效会话",
+            )
+        if (!isAuthorizedUpload(
+                receivingSession = receivingSession,
+                httpRequest = httpRequest,
+                sharedFileId = sharedFileId,
+                uploadToken = uploadToken,
+            )
+        ) {
+
+            return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "来源或令牌无效",
+            )
+
+        }
+        val sharedFile = receivingSession.sharedFiles[sharedFileId]
+            ?: return protocolCodec.createErrorResponse(
+                statusCode = 400,
+                errorMessage = "文件不存在",
+            )
+        if (!claimIncomingFileUpload(
+                receivingSession = receivingSession,
+                sharedFileId = sharedFileId,
+            )
+        ) {
+
+            return protocolCodec.createErrorResponse(
+                statusCode = 409,
+                errorMessage = "文件正在上传或已经完成",
+            )
+
+        }
+        val incomingFileUpload = IncomingFileUpload(
+            receivingSession = receivingSession,
+            sharedFile = sharedFile,
+            httpRequest = httpRequest,
+            transferRecordId = "${receivingSession.sessionId}:$sharedFileId",
+        )
+        return try {
+
+            incomingFileWriter
+                .receiveAndSaveFile(incomingFileUpload = incomingFileUpload)
+                .fold(
+                    success = { completedTransferRecord ->
+
+                        transferStateStore.publishReceivedFile(completedTransferRecord = completedTransferRecord)
+                        protocolCodec.createJsonResponse(statusCode = 200)
+
+                    },
+                    failure = { transferError ->
+
+                        createFailedUploadResponse(
+                            incomingFileUpload = incomingFileUpload,
+                            transferError = transferError,
+                        )
+
+                    },
+                )
+
+        } finally {
+
+            finishIncomingFileUpload(
+                receivingSession = receivingSession,
+                sharedFileId = sharedFileId,
+            )
+
+        }
+
+    }
+
+    // 远端取消与用户审批
+    /**
+     * 仅允许会话原始 IP 撤销接收请求，防止无关设备结束正在接收的批次。
+     *
+     * @param httpRequest 带 sessionId 的 cancel 请求，来源 IP 必须与该会话最初的发送端一致。
+     * @return 撤销审批、活动输入流及未结束记录后返回 200；会话不存在或来源不符时返回 403。
+     */
+    fun cancelIncomingTransferRequest(
+        httpRequest: LocalSendHttpRequest
+    ): LocalSendHttpResponse {
+
+        val sessionId = protocolCodec.requireQueryParameter(
+            httpRequest = httpRequest,
+            parameterName = "sessionId",
+        )
+        val receivingSession = receivingSessions[sessionId]
+            ?: return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "无效会话",
+            )
+        if (receivingSession.sendingPeer.ip != httpRequest.remoteIpAddress) {
+
+            return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "无效来源",
+            )
+
+        }
+        cancelReceivingSession(receivingSession = receivingSession)
+        return protocolCodec.createJsonResponse(statusCode = 200)
+
+    }
+
+    /**
+     * 将界面审批结果交给指定待确认会话，并清除该请求的弹窗数据。
+     *
+     * @param requestId 待审批接收会话 ID；仅第一次完成审批有效，成功后同步清除对应弹窗请求。
+     * @param isAccepted true 允许后续文件上传，false 拒绝整个批次；已完成的审批不会被覆写。
+     */
+    fun respondToIncomingTransfer(
+        requestId: String,
+        isAccepted: Boolean,
+    ) {
+
+        if (receivingSessions[requestId]
+                ?.approvalDecision
+                ?.complete(value = isAccepted) == true) {
+
+            transferStateStore.clearIncomingTransferRequest(requestId = requestId)
+
+        }
+
+    }
+
+    /**
+     * 根据本机单文件记录标识定位接收批次，并撤销该批次所有活动文件。
+     *
+     * @param transferRecordId 记录的“会话 ID:文件 ID”，用前缀定位批次并取消整批接收；不存在时忽略。
+     */
+    fun cancelIncomingTransfer(
+        transferRecordId: String
+    ) {
+
+        val sessionId = transferRecordId.substringBefore(delimiter = ':')
+        receivingSessions[sessionId]
+            ?.let { receivingSession ->
+
+                cancelReceivingSession(receivingSession = receivingSession)
+
+            }
+
+    }
+
+    // 接收策略与会话生命周期
+    /**
+     * 与发布审批使用同一把锁，使关闭接收或启用自动保存不会漏掉刚到达的请求。
+     *
+     * @param appSettings 最新接收设置；关闭接收会拒绝所有未完成审批，启用自动保存会接受这些审批，已完成审批保持不变。
+     */
+    fun syncReceivingPolicy(
+        appSettings: AppSettings
+    ) {
+
+        synchronized(receivingSessionLock) {
+
+            receivingSessions.values
+                .filter {
+
+                    !it.approvalDecision.isCompleted
+
+                }
+                .forEach { receivingSession ->
+
+                    when {
+
+                        !appSettings.isReceiveEnabled -> {
+
+                            respondToIncomingTransfer(
+                                requestId = receivingSession.sessionId,
+                                isAccepted = false,
+                            )
+
+                        }
+                        appSettings.shouldSaveAutomatically -> {
+
+                            respondToIncomingTransfer(
+                                requestId = receivingSession.sessionId,
+                                isAccepted = true,
+                            )
+
+                        }
+
+                    }
+
+                }
+
+        }
+
+    }
+
+    /** 恢复会话注册并建立唯一过期回收任务，定期关闭没有字节活动的接收批次。 */
+    fun startSessionExpiration() {
+
+        synchronized(receivingSessionLock) {
+
+            isAcceptingIncomingTransfers = true
+
+        }
+        sessionExpirationJob?.cancel()
+        sessionExpirationJob = applicationScope.launch(context = Dispatchers.IO) {
+
+            while (isActive) {
+
+                delay(timeMillis = RECEIVING_SESSION_CLEANUP_INTERVAL_MILLIS)
+                val currentTimeMillis = System.currentTimeMillis()
+                receivingSessions.values
+                    .filter { receivingSession ->
+
+                        currentTimeMillis - receivingSession.lastActivityTimeMillis >
+                            LOCAL_SEND_RECEIVING_SESSION_EXPIRATION_MILLIS
+
+                    }
+                    .forEach { receivingSession ->
+
+                        cancelReceivingSession(receivingSession = receivingSession)
+
+                    }
+
+            }
+
+        }
+
+    }
+
+    /** 停止过期任务并撤销全部会话，关闭活动输入流以唤醒阻塞的文件读取。 */
+    fun stopReceiving() {
+
+        val sessionsToCancel = synchronized(receivingSessionLock) {
+
+            isAcceptingIncomingTransfers = false
+            receivingSessions.values.toList()
+
+        }
+        sessionExpirationJob?.cancel()
+        sessionExpirationJob = null
+        sessionsToCancel.forEach { receivingSession ->
+
+            cancelReceivingSession(receivingSession = receivingSession)
+
+        }
+
+    }
+
+    // 请求清单解码与校验
+    /**
+     * 从有限 JSON 清单创建独立接收会话，源地址使用真实 HTTP 连接来源。
+     *
+     * @param httpRequest 协商请求，正文须含 info 和 files；发送端地址采用连接来源，不信任正文中的 IP。
+     * @return 新的未登记接收会话，包含校验后的文件清单、可选摘要和每项独立的随机上传令牌。
+     */
+    private fun decodeIncomingTransferSession(
+        httpRequest: LocalSendHttpRequest
+    ): IncomingTransferSession {
+
+        val requestMetadata = protocolCodec.readRequestJson(httpRequest = httpRequest)
+        val sendingPeer = protocolCodec.decodePeerInfo(
+            deviceInfo = requestMetadata.getJSONObject("info"),
+            remoteIpAddress = httpRequest.remoteIpAddress,
+        )
+        val rawFileMetadata = requestMetadata.getJSONObject("files")
+        val sharedFiles = decodeIncomingSharedFiles(rawFileMetadata = rawFileMetadata)
+        return IncomingTransferSession(
+            sessionId = UUID
+                .randomUUID()
+                .toString(),
+            sendingPeer = sendingPeer,
+            sharedFiles = sharedFiles,
+            expectedChecksums = decodeExpectedChecksums(rawFileMetadata = rawFileMetadata),
+            acceptedFileTokens = sharedFiles.keys.associateWith {
+
+                UUID
+                    .randomUUID()
+                    .toString()
+
+            },
+        )
+
+    }
+
+    /**
+     * 校验文件数量、标识、名称和非负长度，保留安全文件名及有界内容类型。
+     *
+     * @param rawFileMetadata files 对象，以文件 ID 为键；数量、ID 和名称长度受上限约束，声明大小必须非负。
+     * @return 保留输入顺序的文件映射，文件名已净化、MIME 类型已截断；格式非法时由外层路由转换错误响应。
+     */
+    private fun decodeIncomingSharedFiles(
+        rawFileMetadata: JSONObject
+    ): Map<String, SharedFile> {
+
+        require(rawFileMetadata.length() in 1..MAX_INCOMING_FILES_PER_SESSION) {
+
+            "文件数量必须为 1 至 500"
+
+        }
+        val sharedFiles = LinkedHashMap<String, SharedFile>()
+        for (sharedFileId in rawFileMetadata.keys()) {
+
+            require(sharedFileId.isNotBlank() && sharedFileId.length <= MAX_INCOMING_FILE_ID_LENGTH) {
+
+                "文件标识无效"
+
+            }
+            val fileMetadata = rawFileMetadata.getJSONObject(sharedFileId)
+            val fileSize = fileMetadata.getLong("size")
+            require(fileSize >= 0) {
+
+                "文件大小无效"
+
+            }
+            val fileName = fileMetadata.getString("fileName")
+            require(fileName.isNotBlank() && fileName.length <= MAX_INCOMING_FILE_NAME_LENGTH) {
+
+                "文件名无效"
+
+            }
+            sharedFiles[sharedFileId] = SharedFile(
+                id = sharedFileId,
+                name = safeFileName(name = fileName),
+                size = fileSize,
+                mimeType = fileMetadata
+                    .optString(
+                        "fileType",
+                        "application/octet-stream",
+                    )
+                    .take(n = 200),
+            )
+
+        }
+        return sharedFiles
+
+    }
+
+    /**
+     * 解码可选 SHA-256，拒绝规范化后不是 64 位十六进制的校验值。
+     *
+     * @param rawFileMetadata 协商 files 对象；每项 sha256 可省略或为 null，提供时须能规范化为 64 位十六进制。
+     * @return 仅包含实际提供有效摘要的文件 ID 到 SHA-256 映射，未提供摘要的项不占条目。
+     */
+    private fun decodeExpectedChecksums(
+        rawFileMetadata: JSONObject
+    ): Map<String, String> {
+
+        val expectedChecksums = HashMap<String, String>()
+        for (sharedFileId in rawFileMetadata.keys()) {
+
+            val fileMetadata = rawFileMetadata.getJSONObject(sharedFileId)
+            if (fileMetadata.has("sha256") && !fileMetadata.isNull("sha256")) {
+
+                val expectedChecksum = normalizedFingerprint(value = fileMetadata.getString("sha256"))
+                require(incomingChecksumPattern.matches(input = expectedChecksum)) {
+
+                    "校验值无效"
+
+                }
+                expectedChecksums[sharedFileId] = expectedChecksum
+
+            }
+
+        }
+        return expectedChecksums
+
+    }
+
+    // 接收位置占用与审批等待
+    /**
+     * 在接收策略锁内占用唯一会话，发布待审批请求或直接完成自动接收决定。
+     *
+     * @param receivingSession 尚未登记的新批次；允许接收且当前无其他批次时占用唯一位置，并发布审批或直接自动接受。
+     * @return 无法接收时返回 403 或 409 响应；登记并发出审批决定或请求后返回 null。
+     */
+    private fun publishReceivingSessionOrReject(
+        receivingSession: IncomingTransferSession
+    ): LocalSendHttpResponse? =
+        synchronized(receivingSessionLock) {
+
+            val appSettings = loadAppSettings()
+            if (!isAcceptingIncomingTransfers || !appSettings.isReceiveEnabled) {
+
+                return@synchronized protocolCodec.createErrorResponse(
+                    statusCode = 403,
+                    errorMessage = "已暂停接收",
+                )
+
+            }
+            if (receivingSessions.isNotEmpty()) {
+
+                return@synchronized protocolCodec.createErrorResponse(
+                    statusCode = 409,
+                    errorMessage = "正在处理其他传输",
+                )
+
+            }
+            receivingSessions[receivingSession.sessionId] = receivingSession
+            if (appSettings.shouldSaveAutomatically) {
+
+                receivingSession.approvalDecision.complete(value = true)
+
+            } else {
+
+                transferStateStore.publishIncomingTransferRequest(
+                    incomingRequest = IncomingRequest(
+                        id = receivingSession.sessionId,
+                        peer = receivingSession.sendingPeer,
+                        files = receivingSession.sharedFiles.values.toList(),
+                    ),
+                )
+
+            }
+            null
+
+        }
+
+    /**
+     * 等待一次审批；拒绝、超时或请求断开都会在 finally 中撤销未接受的会话。
+     *
+     * @param receivingSession 已登记的待审批批次；读取其一次性审批结果，结束时清除请求，未接受时撤销批次。
+     * @return 在审批时限内明确接受时为 true；拒绝或超时为 false，请求协程结束仍会清理未接受会话。
+     */
+    private suspend fun awaitIncomingTransferApproval(
+        receivingSession: IncomingTransferSession
+    ): Boolean {
+
+        var isAccepted = false
+        return try {
+
+            isAccepted = withTimeoutOrNull(timeMillis = LOCAL_SEND_APPROVAL_TIMEOUT_MILLIS) {
+
+                receivingSession.approvalDecision.await()
+
+            } == true
+            isAccepted
+
+        } finally {
+
+            transferStateStore.clearIncomingTransferRequest(requestId = receivingSession.sessionId)
+            if (!isAccepted) cancelReceivingSession(receivingSession = receivingSession)
+
+        }
+
+    }
+
+    // 获批记录与凭据响应
+    /**
+     * 为获批清单中的每个文件建立独立等待记录，字节写入由写入器更新。
+     *
+     * @param receivingSession 已获批准的批次，为其中所有文件创建 Receive/Waiting 记录，ID 使用会话 ID 与文件 ID。
+     */
+    private fun createIncomingTransferRecords(
+        receivingSession: IncomingTransferSession
+    ) {
+
+        receivingSession.sharedFiles.values.forEach { sharedFile ->
+
+            transferStateStore.addTransferRecord(
+                transferRecord = TransferRecord(
+                    id = "${receivingSession.sessionId}:${sharedFile.id}",
+                    fileName = sharedFile.name,
+                    peerName = receivingSession.sendingPeer.alias,
+                    direction = Direction.Receive,
+                    totalBytes = sharedFile.size,
+                    mimeType = sharedFile.mimeType,
+                ),
+            )
+
+        }
+
+    }
+
+    /**
+     * 编码本次会话及逐文件令牌，发送方只持有这些临时上传凭据。
+     *
+     * @param receivingSession 已获批准的批次，使用其会话 ID 和按文件 ID 索引的临时令牌构造响应。
+     * @return 状态为 200 的 JSON 响应，包含 sessionId 及 files 令牌映射，不包含文件正文。
+     */
+    private fun createAcceptedSessionResponse(
+        receivingSession: IncomingTransferSession
+    ): LocalSendHttpResponse {
+
+        val acceptedFileTokens = JSONObject()
+        receivingSession.acceptedFileTokens.forEach { (sharedFileId, uploadToken) ->
+
+            acceptedFileTokens.put(
+                sharedFileId,
+                uploadToken,
+            )
+
+        }
+        return protocolCodec.createJsonResponse(
+            statusCode = 200,
+            responseBody = JSONObject()
+                .put(
+                    "sessionId",
+                    receivingSession.sessionId,
+                )
+                .put(
+                    "files",
+                    acceptedFileTokens,
+                ),
+        )
+
+    }
+
+    // 逐文件授权与并发占用
+    /**
+     * 校验已批准状态、实际来源 IP 和逐文件令牌，不等待尚未完成的审批。
+     *
+     * @param receivingSession 上传要归属的已登记会话，必须未取消且审批已经明确接受。
+     * @param httpRequest 当前 HTTP 上传请求，用真实连接来源 IP 与会话发送端比对。
+     * @param sharedFileId 文件清单中的 ID，用于取得该项专属上传令牌。
+     * @param uploadToken 请求携带的令牌，必须与该文件协商值完全相同。
+     * @return 审批已完成且接受、来源匹配、令牌匹配并且会话未取消时为 true；任何条件不符为 false。
+     */
+    private suspend fun isAuthorizedUpload(
+        receivingSession: IncomingTransferSession,
+        httpRequest: LocalSendHttpRequest,
+        sharedFileId: String,
+        uploadToken: String,
+    ): Boolean {
+
+        if (receivingSession.isCancelled.get() || !receivingSession.approvalDecision.isCompleted ||
+            receivingSession.sendingPeer.ip != httpRequest.remoteIpAddress ||
+            receivingSession.acceptedFileTokens[sharedFileId] != uploadToken
+        ) {
+
+            return false
+
+        }
+        return receivingSession.approvalDecision.await()
+
+    }
+
+    /**
+     * 将已完成检查和上传占用放到同一锁内，阻止并发或重复请求保存同一个文件。
+     *
+     * @param receivingSession 当前授权批次，持锁读取取消状态及完成集合。
+     * @param sharedFileId 要独占上传的文件 ID，成功时加入 uploadingFileIds。
+     * @return 会话未取消、文件未处理完成且未被其他请求占用时为 true；重复或并发请求为 false。
+     */
+    private fun claimIncomingFileUpload(
+        receivingSession: IncomingTransferSession,
+        sharedFileId: String,
+    ): Boolean = synchronized(receivingSessionLock) {
+
+        !receivingSession.isCancelled.get() &&
+            sharedFileId !in receivingSession.completedFileIds &&
+            receivingSession.uploadingFileIds.add(sharedFileId)
+
+    }
+
+    /**
+     * 标记文件处理已经结束并释放占用，整批处理完毕后释放接收会话位置。
+     *
+     * @param receivingSession 文件所属批次；所有文件均处理结束时从接收会话注册表移除。
+     * @param sharedFileId 刚结束处理的文件 ID，无论成功失败均记入已处理集合并释放上传占用。
+     */
+    private fun finishIncomingFileUpload(
+        receivingSession: IncomingTransferSession,
+        sharedFileId: String,
+    ) {
+
+        synchronized(receivingSessionLock) {
+
+            receivingSession.completedFileIds.add(sharedFileId)
+            receivingSession.uploadingFileIds.remove(sharedFileId)
+            if (receivingSession.completedFileIds.size == receivingSession.sharedFiles.size) {
+
+                receivingSessions.remove(
+                    receivingSession.sessionId,
+                    receivingSession,
+                )
+
+            }
+
+        }
+
+    }
+
+    // 失败响应与批次撤销
+    /**
+     * 将字节写入失败映射到文件状态和 HTTP 状态，仅实际失败发送全局领域错误事件。
+     *
+     * @param incomingFileUpload 失败上传的会话和记录定位信息，用于区分取消并更新单文件状态。
+     * @param transferError 写入器返回的领域失败；非取消时还会发布独立错误事件，其 cause 决定格式或摘要失败状态码。
+     * @return 取消为 403、正文格式失败为 400、摘要不匹配为 422，其他失败为 500 的 JSON 错误响应。
+     */
+    private fun createFailedUploadResponse(
+        incomingFileUpload: IncomingFileUpload,
+        transferError: TransferError,
+    ): LocalSendHttpResponse {
+
+        val isCancelled = incomingFileUpload.receivingSession.isCancelled.get()
+        transferStateStore.markReceivedFileFailed(
+            transferRecordId = incomingFileUpload.transferRecordId,
+            isCancelled = isCancelled,
+            failureMessage = transferError.message,
+        )
+        if (!isCancelled) transferStateStore.reportTransferError(transferError = transferError)
+        val statusCode = when {
+
+            isCancelled -> {
+
+                403
+
+            }
+            transferError.cause is IncomingBodyFormatException -> {
+
+                400
+
+            }
+            transferError.cause is IncomingChecksumMismatchException -> {
+
+                422
+
+            }
+            else -> {
+
+                500
+
+            }
+
+        }
+        return protocolCodec.createErrorResponse(
+            statusCode = statusCode,
+            errorMessage = transferError.message,
+        )
+
+    }
+
+    /**
+     * 撤销审批并移除会话，再逐个关闭活动正文流和取消尚未完成的文件记录。
+     *
+     * @param receivingSession 需要撤销的批次；拒绝未完成审批、移除会话、关闭活动输入流，并将仍活动的记录标为 Cancelled。
+     */
+    private fun cancelReceivingSession(
+        receivingSession: IncomingTransferSession
+    ) {
+
+        synchronized(receivingSessionLock) {
+
+            receivingSession.isCancelled.set(true)
+            receivingSession.approvalDecision.complete(value = false)
+            receivingSessions.remove(
+                receivingSession.sessionId,
+                receivingSession,
+            )
+
+        }
+        receivingSession.activeInputStreams
+            .toList()
+            .forEach { inputStream ->
+
+                catchingResult(
+                    mapError = { error ->
+
+                        TransferError(
+                            message = "无法关闭已取消的接收连接",
+                            cause = error,
+                        )
+
+                    },
+                ) {
+
+                    inputStream.close()
+
+                }
+                    .onErr { transferError ->
+
+                        transferStateStore.reportTransferError(transferError = transferError)
+
+                    }
+
+            }
+        transferStateStore.clearIncomingTransferRequest(requestId = receivingSession.sessionId)
+        transferStateStore.finishActiveSessionTransfers(
+            sessionId = receivingSession.sessionId,
+            finalStatus = TransferStatus.Cancelled,
+        )
+
+    }
+
+}
