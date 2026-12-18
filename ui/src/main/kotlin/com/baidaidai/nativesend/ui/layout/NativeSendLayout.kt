@@ -79,13 +79,13 @@ fun NativeSendLayout(
     LaunchedEffect(key1 = nativeSendHomeScreenViewModel) {
         nativeSendHomeScreenViewModel.homeScreenError.collect { error ->
             currentError = error
-            onErrorConfirmed = nativeSendHomeScreenViewModel::dismissError
+            onErrorConfirmed = nativeSendHomeScreenViewModel::clearError
         }
     }
     LaunchedEffect(key1 = nativeSendSettingScreenViewModel) {
         nativeSendSettingScreenViewModel.settingScreenError.collect { error ->
             currentError = error
-            onErrorConfirmed = nativeSendSettingScreenViewModel::dismissError
+            onErrorConfirmed = nativeSendSettingScreenViewModel::clearError
         }
     }
     LaunchedEffect(key1 = homeScreenMessage) {
@@ -95,7 +95,7 @@ fun NativeSendLayout(
                 withDismissAction = true,
                 duration = SnackbarDuration.Long,
             )
-            nativeSendHomeScreenViewModel.dismissMessage()
+            nativeSendHomeScreenViewModel.clearMessage()
         }
     }
     // 平台集成

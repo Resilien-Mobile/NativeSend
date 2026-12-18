@@ -103,14 +103,14 @@ fun HomeScreen(
                                 modifier = Modifier.weight(weight = 1f),
                                 style = MaterialTheme.typography.labelLarge,
                             )
-                            TextButton(onClick = nativeSendHomeScreenViewModel::clearSelection) {
+                            TextButton(onClick = nativeSendHomeScreenViewModel::clearSelectedFiles) {
                                 Text(text = "清空")
                             }
                         }
                         selectedFiles.forEach { sharedFile ->
                             SelectedFileRow(
                                 sharedFile = sharedFile,
-                                remove = { nativeSendHomeScreenViewModel.removeFile(id = sharedFile.id) },
+                                remove = { nativeSendHomeScreenViewModel.removeSelectedFile(id = sharedFile.id) },
                             )
                         }
                         VerticalSpacer(height = 8.dp)

@@ -25,12 +25,12 @@ import kotlinx.coroutines.withContext
 class FileGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : FileGateway {
-    override suspend fun prepareSharedFiles(uris: List<String>): Result<FileSelectionResult, FileError> =
+    override suspend fun resolveSharedUris(sharedUris: List<String>): Result<FileSelectionResult, FileError> =
         withContext(context = Dispatchers.IO) {
             val errors = mutableListOf<FileError>()
             val files = mutableListOf<SharedFile>()
-            uris.forEach { value ->
-                prepareSharedFile(value = value).fold(
+            sharedUris.forEach { sharedUri ->
+                resolveSharedUri(sharedUri = sharedUri).fold(
                     success = { sharedFile -> files += sharedFile },
                     failure = { fileError -> errors += fileError },
                 )
@@ -52,7 +52,7 @@ class FileGatewayImpl @Inject constructor(
             }
         }
 
-    private fun prepareSharedFile(value: String): Result<SharedFile, FileError> = catchingResult(
+    private fun resolveSharedUri(sharedUri: String): Result<SharedFile, FileError> = catchingResult(
         mapError = { error ->
             FileError(
                 message = "无法读取所选文件：${error.localizedMessage ?: "未知错误"}",
@@ -62,7 +62,7 @@ class FileGatewayImpl @Inject constructor(
     ) {
         var temporaryFile: File? = null
         try {
-            val uri = Uri.parse(value)
+            val uri = Uri.parse(sharedUri)
             val resolver = context.contentResolver
             var name: String? = null
             var size: Long? = null

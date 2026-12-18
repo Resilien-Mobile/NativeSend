@@ -6,9 +6,9 @@ import com.baidaidai.nativesend.domain.transfer.model.FileSelectionResult
 import com.github.michaelbull.result.Result
 import javax.inject.Inject
 
-class PrepareSharedFilesUseCase @Inject constructor(
-    private val gateway: FileGateway,
+class ResolveSharedUrisUseCase @Inject constructor(
+    private val fileGateway: FileGateway,
 ) {
-    suspend operator fun invoke(uris: List<String>): Result<FileSelectionResult, FileError> =
-        gateway.prepareSharedFiles(uris = uris)
+    suspend operator fun invoke(sharedUris: List<String>): Result<FileSelectionResult, FileError> =
+        fileGateway.resolveSharedUris(sharedUris = sharedUris)
 }

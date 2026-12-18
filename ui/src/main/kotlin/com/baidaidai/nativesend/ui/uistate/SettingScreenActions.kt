@@ -13,5 +13,5 @@ interface SettingScreenActions {
     // 页面交互与反馈
     fun showDialog(dialog: SettingScreenDialog)
     fun dismissDialog()
-    fun dismissError()
+    fun clearError()
 }

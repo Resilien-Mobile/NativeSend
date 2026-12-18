@@ -73,7 +73,9 @@ fun NativeSendPlatformEffects(
                     )
                 }
             }
-            nativeSendHomeScreenViewModel.addUris(uris = uris.map(Uri::toString))
+            nativeSendHomeScreenViewModel.resolveSharedUris(
+                sharedUris = uris.map(Uri::toString),
+            )
         }
     val mediaPickerLauncher =
         rememberLauncherForActivityResult(
@@ -87,7 +89,9 @@ fun NativeSendPlatformEffects(
                     )
                 }
             }
-            nativeSendHomeScreenViewModel.addUris(uris = uris.map(Uri::toString))
+            nativeSendHomeScreenViewModel.resolveSharedUris(
+                sharedUris = uris.map(Uri::toString),
+            )
         }
     val directoryPickerLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) { uri ->

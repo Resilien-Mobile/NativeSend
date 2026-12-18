@@ -7,17 +7,17 @@ import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import javax.inject.Inject
 
-class PrepareTextUseCase @Inject constructor() {
-    operator fun invoke(text: String): Result<SharedFile, FileError> {
-        if (text.isBlank()) {
+class AddCharactersUseCase @Inject constructor() {
+    operator fun invoke(characters: String): Result<SharedFile, FileError> {
+        if (characters.isBlank()) {
             return Err(error = FileError(message = "请输入要发送的文字"))
         }
         return Ok(
             value = SharedFile(
                 name = "文本.txt",
-                size = text.toByteArray(charset = Charsets.UTF_8).size.toLong(),
+                size = characters.toByteArray(charset = Charsets.UTF_8).size.toLong(),
                 mimeType = "text/plain",
-                text = text,
+                text = characters,
             ),
         )
     }

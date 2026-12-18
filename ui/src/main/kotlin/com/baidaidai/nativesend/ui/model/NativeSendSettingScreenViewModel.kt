@@ -35,11 +35,14 @@ import kotlinx.coroutines.launch
 
 @HiltViewModel
 class NativeSendSettingScreenViewModel @Inject constructor(
+    // 状态观察
     observeSettingsUseCase: ObserveSettingsUseCase,
     observeForegroundServiceStateUseCase: ObserveForegroundServiceStateUseCase,
     observeRuntimeErrorUseCase: ObserveRuntimeErrorUseCase,
+    // 偏好与前台服务控制
     private val syncSettingsUseCase: SyncSettingsUseCase,
     private val setForegroundServiceEnabledUseCase: SetForegroundServiceEnabledUseCase,
+    // 传输与权限检查
     private val observeTransferStateUseCase: ObserveTransferStateUseCase,
     private val hasNetworkPermissionUseCase: HasNetworkPermissionUseCase,
     private val canPostReceiveNotificationsUseCase: CanPostReceiveNotificationsUseCase,
@@ -65,7 +68,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
     private val uiEffectChannel = Channel<SettingScreenUiEffect>(capacity = Channel.BUFFERED)
     val uiEffects = uiEffectChannel.receiveAsFlow()
 
-    // 运行时错误转发
+    // 初始化与运行时错误监听
     init {
         viewModelScope.launch {
             observeRuntimeErrorUseCase().collect { error ->
@@ -74,37 +77,8 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         }
     }
 
-    // 偏好同步
+    // 基础偏好修改
     override fun updateAlias(alias: String) = syncPreferences { it.copy(alias = alias) }
-
-    override fun updateReceiveEnabled(enabled: Boolean) = syncPreferences {
-        it.copy(
-            isReceiveEnabled = enabled,
-            isForegroundServiceEnabled = it.isForegroundServiceEnabled && enabled,
-        )
-    }
-
-    override fun updateAutoSave(enabled: Boolean) = syncPreferences { it.copy(isAutoSaveEnabled = enabled) }
-
-    override fun updateForegroundServiceEnabled(enabled: Boolean) {
-        if (enabled) {
-            postEffect(effect = SettingScreenUiEffect.EnableForegroundService)
-        } else {
-            syncForegroundService(isEnabled = false)
-        }
-    }
-
-    override fun updateReceiveNotificationsEnabled(enabled: Boolean) {
-        if (enabled) {
-            postEffect(effect = SettingScreenUiEffect.EnableReceiveNotifications)
-        } else {
-            syncPreferences { it.copy(isReceiveNotificationEnabled = false) }
-        }
-    }
-
-    override fun updateKeepScreenOn(enabled: Boolean) = syncPreferences { it.copy(isKeepScreenOnEnabled = enabled) }
-
-    override fun chooseSaveFolder() = postEffect(effect = SettingScreenUiEffect.PickDirectory)
 
     override fun updatePort(port: Int) {
         if (port !in 1024..65535) {
@@ -127,23 +101,37 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         syncPreferences { it.copy(port = port) }
     }
 
-    private fun syncPreferences(transform: (AppSettings) -> AppSettings) {
-        viewModelScope.launch {
-            syncSettingsUseCase(transform = transform).onErr { error ->
-                mutableSettingScreenError.emit(value = error)
-            }
+    override fun updateReceiveEnabled(enabled: Boolean) = syncPreferences {
+        it.copy(
+            isReceiveEnabled = enabled,
+            isForegroundServiceEnabled = it.isForegroundServiceEnabled && enabled,
+        )
+    }
+
+    override fun updateAutoSave(enabled: Boolean) = syncPreferences { it.copy(isAutoSaveEnabled = enabled) }
+
+    override fun updateKeepScreenOn(enabled: Boolean) = syncPreferences { it.copy(isKeepScreenOnEnabled = enabled) }
+
+    // 前台服务与接收通知开关
+    override fun updateForegroundServiceEnabled(enabled: Boolean) {
+        if (enabled) {
+            postEffect(effect = SettingScreenUiEffect.EnableForegroundService)
+        } else {
+            syncForegroundService(isEnabled = false)
         }
     }
 
-    private fun syncForegroundService(isEnabled: Boolean) {
-        viewModelScope.launch {
-            setForegroundServiceEnabledUseCase(isEnabled = isEnabled).onErr { error ->
-                mutableSettingScreenError.emit(value = error)
-            }
+    override fun updateReceiveNotificationsEnabled(enabled: Boolean) {
+        if (enabled) {
+            postEffect(effect = SettingScreenUiEffect.EnableReceiveNotifications)
+        } else {
+            syncPreferences { it.copy(isReceiveNotificationEnabled = false) }
         }
     }
 
-    // 权限回流与目录选择
+    // 目录选择与授权回流
+    override fun chooseSaveFolder() = postEffect(effect = SettingScreenUiEffect.PickDirectory)
+
     fun syncSaveDirectory(uri: String) = syncPreferences { it.copy(saveTreeUri = uri) }
 
     fun enableForegroundServiceAfterPermission() {
@@ -170,11 +158,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         syncPreferences { it.copy(isReceiveNotificationEnabled = true) }
     }
 
-    private fun postEffect(effect: SettingScreenUiEffect) {
-        viewModelScope.launch { uiEffectChannel.send(element = effect) }
-    }
-
-    // 设置弹窗与错误
+    // 页面弹窗控制
     override fun showDialog(dialog: SettingScreenDialog) {
         mutableSettingScreenUiState.update {
             it.copy(
@@ -195,12 +179,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         }
     }
 
-    override fun dismissError() {
-        viewModelScope.launch {
-            mutableSettingScreenError.emit(value = null)
-        }
-    }
-
+    // 错误反馈
     fun showError(
         title: String,
         message: String,
@@ -215,5 +194,33 @@ class NativeSendSettingScreenViewModel @Inject constructor(
                 ),
             )
         }
+    }
+
+    override fun clearError() {
+        viewModelScope.launch {
+            mutableSettingScreenError.emit(value = null)
+        }
+    }
+
+    // 偏好与服务同步
+    private fun syncPreferences(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch {
+            syncSettingsUseCase(transform = transform).onErr { error ->
+                mutableSettingScreenError.emit(value = error)
+            }
+        }
+    }
+
+    private fun syncForegroundService(isEnabled: Boolean) {
+        viewModelScope.launch {
+            setForegroundServiceEnabledUseCase(isEnabled = isEnabled).onErr { error ->
+                mutableSettingScreenError.emit(value = error)
+            }
+        }
+    }
+
+    // 平台事件发送
+    private fun postEffect(effect: SettingScreenUiEffect) {
+        viewModelScope.launch { uiEffectChannel.send(element = effect) }
     }
 }

@@ -49,8 +49,13 @@ class MainActivity : ComponentActivity() {
                         intent,
                         Intent.EXTRA_STREAM,
                         Uri::class.java,
-                    )?.let { nativeSendHomeScreenViewModel.addUris(uris = listOf(it.toString())) }
-                    ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(nativeSendHomeScreenViewModel::addText)
+                    )?.let { uri ->
+                        nativeSendHomeScreenViewModel.resolveSharedUris(
+                            sharedUris = listOf(uri.toString()),
+                        )
+                    } ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+                        ?.toString()
+                        ?.let(nativeSendHomeScreenViewModel::addCharacters)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 IntentCompat
@@ -58,7 +63,11 @@ class MainActivity : ComponentActivity() {
                         intent,
                         Intent.EXTRA_STREAM,
                         Uri::class.java,
-                    )?.let { uris -> nativeSendHomeScreenViewModel.addUris(uris = uris.map(Uri::toString)) }
+                    )?.let { uris ->
+                        nativeSendHomeScreenViewModel.resolveSharedUris(
+                            sharedUris = uris.map(Uri::toString),
+                        )
+                    }
             }
         }
     }

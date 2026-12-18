@@ -41,87 +41,96 @@ fun HomeScreenDialogs(
     var sendPin by rememberSaveable(selectedSendPeer?.id) { mutableStateOf(value = "") }
 
     when {
-        selectedSendPeer != null -> AlertDialog(
-            onDismissRequest = nativeSendHomeScreenViewModel::dismissSendPeer,
-            icon = {
-                Icon(
-                    painter = painterResource(id = R.drawable.material_symbols_send),
-                    contentDescription = null,
-                )
-            },
-            title = { Text(text = "发送到 ${selectedSendPeer.alias}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(space = 16.dp)) {
-                    Text(
-                        text = "${selectedFiles.size} 个项目 · ${formatBytes(
-                            bytes = selectedFiles.sumOf { sharedFile -> sharedFile.size },
-                        )}",
+        selectedSendPeer != null -> {
+            AlertDialog(
+                onDismissRequest = nativeSendHomeScreenViewModel::clearSelectedSendPeer,
+                icon = {
+                    Icon(
+                        painter = painterResource(id = R.drawable.material_symbols_send),
+                        contentDescription = null,
                     )
-                    Text(
-                        text = "${selectedSendPeer.ip}:${selectedSendPeer.port}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    if (selectedSendPeer.protocol == "http") {
+                },
+                title = { Text(text = "发送到 ${selectedSendPeer.alias}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(space = 16.dp)) {
                         Text(
-                            text = "此设备使用 HTTP，传输内容不会加密。",
-                            color = MaterialTheme.colorScheme.error,
+                            text = "${selectedFiles.size} 个项目 · ${formatBytes(
+                                bytes = selectedFiles.sumOf { sharedFile -> sharedFile.size },
+                            )}",
+                        )
+                        Text(
+                            text = "${selectedSendPeer.ip}:${selectedSendPeer.port}",
                             style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        if (selectedSendPeer.protocol == "http") {
+                            Text(
+                                text = "此设备使用 HTTP，传输内容不会加密。",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        OutlinedTextField(
+                            value = sendPin,
+                            onValueChange = { value ->
+                                sendPin = value.filter(predicate = Char::isDigit).take(n = 12)
+                            },
+                            label = { Text(text = "接收端 PIN（可选）") },
+                            supportingText = { Text(text = "仅在对方启用 PIN 验证时填写") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
                         )
                     }
-                    OutlinedTextField(
-                        value = sendPin,
-                        onValueChange = { value ->
-                            sendPin = value.filter(predicate = Char::isDigit).take(n = 12)
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            nativeSendHomeScreenViewModel.send(
+                                peer = selectedSendPeer,
+                                pin = sendPin.ifBlank { null },
+                            )
                         },
-                        label = { Text(text = "接收端 PIN（可选）") },
-                        supportingText = { Text(text = "仅在对方启用 PIN 验证时填写") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        nativeSendHomeScreenViewModel.send(
-                            peer = selectedSendPeer,
-                            pin = sendPin.ifBlank { null },
-                        )
-                    },
-                    enabled = selectedFiles.isNotEmpty(),
-                ) {
-                    Text(text = "开始发送")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = nativeSendHomeScreenViewModel::dismissSendPeer) {
-                    Text(text = "取消")
-                }
-            },
-        )
-        homeScreenUiState.isTextDialogVisible -> TextInputDialog(
-            title = "发送文字",
-            label = "文字或链接",
-            confirm = "添加",
-            multiline = true,
-            onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
-            onConfirm = { text ->
-                nativeSendHomeScreenViewModel.addText(text = text)
-                nativeSendHomeScreenViewModel.dismissDialog()
-            },
-        )
-        homeScreenUiState.isConnectDialogVisible -> TextInputDialog(
-            title = "手动连接",
-            label = "IP 地址或 IP:端口",
-            confirm = "连接",
-            helper = "例如 192.168.1.10:53317。设备需在同一局域网。",
-            onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
-            onConfirm = { address ->
-                nativeSendHomeScreenViewModel.connect(address = address)
-                nativeSendHomeScreenViewModel.dismissDialog()
-            },
-        )
+                        enabled = selectedFiles.isNotEmpty(),
+                    ) {
+                        Text(text = "开始发送")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = nativeSendHomeScreenViewModel::clearSelectedSendPeer) {
+                        Text(text = "取消")
+                    }
+                },
+            )
+        }
+
+        homeScreenUiState.isTextDialogVisible -> {
+            TextInputDialog(
+                title = "发送文字",
+                label = "文字或链接",
+                confirm = "添加",
+                multiline = true,
+                onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
+                onConfirm = { text ->
+                    nativeSendHomeScreenViewModel.addCharacters(characters = text)
+                    nativeSendHomeScreenViewModel.dismissDialog()
+                },
+            )
+        }
+
+        homeScreenUiState.isConnectDialogVisible -> {
+            TextInputDialog(
+                title = "手动连接",
+                label = "IP 地址或 IP:端口",
+                confirm = "连接",
+                helper = "例如 192.168.1.10:53317。设备需在同一局域网。",
+                onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
+                onConfirm = { address ->
+                    nativeSendHomeScreenViewModel.connect(address = address)
+                    nativeSendHomeScreenViewModel.dismissDialog()
+                },
+            )
+        }
+
         else -> Unit
     }
 }
