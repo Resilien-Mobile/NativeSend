@@ -11,6 +11,7 @@ import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledU
 import com.baidaidai.nativesend.application.setting.SyncSettingsUseCase
 import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
 import com.baidaidai.nativesend.domain.error.NativeSendError
+import com.baidaidai.nativesend.domain.notification.error.NotificationError
 import com.baidaidai.nativesend.domain.setting.error.SettingError
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
@@ -18,7 +19,9 @@ import com.baidaidai.nativesend.ui.uistate.SettingScreenActions
 import com.baidaidai.nativesend.ui.uistate.SettingScreenDialog
 import com.baidaidai.nativesend.ui.uistate.SettingScreenUiEffect
 import com.baidaidai.nativesend.ui.uistate.SettingScreenUiState
+import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.onErr
+import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
@@ -61,7 +64,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
     val isForegroundServiceRunning: StateFlow<Boolean> = observeForegroundServiceStateUseCase()
 
     // 独立错误事件
-    private val mutableSettingScreenError = MutableSharedFlow<NativeSendError?>()
+    private val mutableSettingScreenError = MutableSharedFlow<NativeSendError?>(replay = 1)
     val settingScreenError = mutableSettingScreenError.asSharedFlow()
 
     // 一次性平台事件
@@ -145,17 +148,24 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         syncForegroundService(isEnabled = true)
     }
 
-    fun canPostReceiveNotifications(): Boolean = canPostReceiveNotificationsUseCase()
+    fun canPostReceiveNotifications(): Result<Boolean, NotificationError> =
+        canPostReceiveNotificationsUseCase().onErr { error ->
+            viewModelScope.launch {
+                mutableSettingScreenError.emit(value = error)
+            }
+        }
 
     fun enableReceiveNotificationsAfterPermission() {
-        if (!canPostReceiveNotifications()) {
-            showError(
-                title = "通知权限未开启",
-                message = "请在系统设置中允许通知；接收完成通知保持关闭",
-            )
-            return
+        canPostReceiveNotifications().onOk { canPostReceiveNotifications ->
+            if (!canPostReceiveNotifications) {
+                showError(
+                    title = "通知权限未开启",
+                    message = "请在系统设置中允许通知；接收完成通知保持关闭",
+                )
+                return@onOk
+            }
+            syncPreferences { it.copy(isReceiveNotificationEnabled = true) }
         }
-        syncPreferences { it.copy(isReceiveNotificationEnabled = true) }
     }
 
     // 页面弹窗控制
@@ -185,14 +195,18 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         message: String,
         cause: Throwable? = null,
     ) {
+        reportError(
+            error = SettingError(
+                title = title,
+                message = message,
+                cause = cause,
+            ),
+        )
+    }
+
+    fun reportError(error: NativeSendError) {
         viewModelScope.launch {
-            mutableSettingScreenError.emit(
-                value = SettingError(
-                    title = title,
-                    message = message,
-                    cause = cause,
-                ),
-            )
+            mutableSettingScreenError.emit(value = error)
         }
     }
 

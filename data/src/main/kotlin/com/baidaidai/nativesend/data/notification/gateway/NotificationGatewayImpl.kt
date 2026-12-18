@@ -16,11 +16,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.baidaidai.nativesend.core.R
+import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.notification.error.NotificationError
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway.Companion.RECEIVE_CHANNEL_ID
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
+import com.github.michaelbull.result.Ok
+import com.github.michaelbull.result.Result
+import com.github.michaelbull.result.andThen
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import javax.inject.Inject
@@ -31,9 +36,11 @@ import javax.inject.Singleton
 class NotificationGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : NotificationGateway {
-    private val notificationManager = context.getSystemService(NotificationManager::class.java)
+    private val notificationManager by lazy {
+        requireNotNull(value = context.getSystemService(NotificationManager::class.java)) { "系统通知服务不可用" }
+    }
 
-    init {
+    private fun ensureReceiveNotificationChannel() {
         notificationManager.createNotificationChannel(
             NotificationChannel(
                 RECEIVE_CHANNEL_ID,
@@ -55,63 +62,79 @@ class NotificationGatewayImpl @Inject constructor(
     }
 
     /** Consults both the runtime permission and the user's app/channel notification controls. */
-    override fun canPostReceiveNotifications(): Boolean {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return false
-        }
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-        val channel = notificationManager.getNotificationChannel(RECEIVE_CHANNEL_ID) ?: return false
-        if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
-        val groupId = channel.group
-        if (groupId != null && notificationManager.getNotificationChannelGroup(groupId)?.isBlocked == true) return false
-        return true
-    }
-
-    override fun postReceivedFileNotification(record: TransferRecord): Boolean {
-        if (record.direction != Direction.Receive || record.status != TransferStatus.Completed ||
-            record.uri.isNullOrBlank() ||
-            !canPostReceiveNotifications()
-        ) {
-            return false
-        }
-        return try {
-            val open =
-                PendingIntent.getActivity(
-                    context,
-                    0,
-                    createOpenFileIntent(record = record),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    override fun canPostReceiveNotifications(): Result<Boolean, NotificationError> =
+        catchingResult(
+            mapError = { error ->
+                NotificationError(
+                    message = "无法检查接收通知状态：${error.localizedMessage ?: "未知错误"}",
+                    cause = error,
                 )
-            val notification =
-                NotificationCompat
-                    .Builder(
-                        context,
-                        RECEIVE_CHANNEL_ID,
-                    ).setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle(titleForMime(mimeType = record.mimeType))
-                    .setContentText("${record.fileName} · 来自 ${record.peerName}")
-                    .setContentIntent(open)
-                    .setCategory(NotificationCompat.CATEGORY_STATUS)
-                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                    .setAutoCancel(true)
-                    .build()
-            notificationManager.notify(
-                record.id,
-                NOTIFICATION_ID,
-                notification,
-            )
+            },
+        ) {
+            ensureReceiveNotificationChannel()
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return@catchingResult false
+            }
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return@catchingResult false
+            val channel = requireNotNull(value = notificationManager.getNotificationChannel(RECEIVE_CHANNEL_ID)) {
+                "无法创建接收通知渠道"
+            }
+            if (channel.importance == NotificationManager.IMPORTANCE_NONE) return@catchingResult false
+            val groupId = channel.group
+            if (groupId != null && notificationManager.getNotificationChannelGroup(groupId)?.isBlocked == true) {
+                return@catchingResult false
+            }
             true
-        } catch (_: SecurityException) {
-            // Permission can change between checking it and posting the notification.
-            false
-        } catch (_: RuntimeException) {
-            // A notification subsystem failure must never fail a completed file transfer.
-            false
+        }
+
+    override fun postReceivedFileNotification(record: TransferRecord): Result<Boolean, NotificationError> {
+        if (record.direction != Direction.Receive || record.status != TransferStatus.Completed ||
+            record.uri.isNullOrBlank()
+        ) {
+            return Ok(value = false)
+        }
+        return canPostReceiveNotifications().andThen { canPostReceiveNotifications ->
+            if (!canPostReceiveNotifications) return@andThen Ok(value = false)
+            catchingResult(
+                mapError = { error ->
+                    NotificationError(
+                        message = "无法发送文件接收通知：${error.localizedMessage ?: "未知错误"}",
+                        cause = error,
+                    )
+                },
+            ) {
+                val open =
+                    PendingIntent.getActivity(
+                        context,
+                        0,
+                        createOpenFileIntent(record = record),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                val notification =
+                    NotificationCompat
+                        .Builder(
+                            context,
+                            RECEIVE_CHANNEL_ID,
+                        ).setSmallIcon(R.drawable.ic_notification)
+                        .setContentTitle(titleForMime(mimeType = record.mimeType))
+                        .setContentText("${record.fileName} · 来自 ${record.peerName}")
+                        .setContentIntent(open)
+                        .setCategory(NotificationCompat.CATEGORY_STATUS)
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .setAutoCancel(true)
+                        .build()
+                notificationManager.notify(
+                    record.id,
+                    NOTIFICATION_ID,
+                    notification,
+                )
+                true
+            }
         }
     }
 

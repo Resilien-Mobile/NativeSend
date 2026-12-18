@@ -1,8 +1,6 @@
 package com.baidaidai.nativesend.application.runtime
 
-import android.util.Log
 import com.baidaidai.nativesend.core.di.ApplicationScope
-import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.error.NativeSendError
 import com.baidaidai.nativesend.domain.file.gateway.FileGateway
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
@@ -81,17 +79,8 @@ class TransferRuntimeCoordinator @Inject constructor(
         applicationScope.launch {
             transferGateway.observeReceivedFiles().collect { record ->
                 if (settingPreferencesRepository.observeSettings().first().isReceiveNotificationEnabled) {
-                    catchingResult(
-                        mapError = { error ->
-                            RuntimeError(
-                                message = "接收完成通知发送失败",
-                                cause = error,
-                            )
-                        },
-                    ) {
-                        notificationGateway.postReceivedFileNotification(record = record)
-                    }.onErr { error ->
-                        Log.w("NativeSend", error.message, error.cause)
+                    notificationGateway.postReceivedFileNotification(record = record).onErr { error ->
+                        runtimeError.send(element = error)
                     }
                 }
             }

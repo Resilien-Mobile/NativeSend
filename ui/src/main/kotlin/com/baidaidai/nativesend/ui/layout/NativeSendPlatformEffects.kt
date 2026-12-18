@@ -30,7 +30,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
+import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
+import com.baidaidai.nativesend.domain.setting.error.SettingError
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
 import com.baidaidai.nativesend.ui.model.NativeSendSettingScreenViewModel
@@ -65,14 +68,6 @@ fun NativeSendPlatformEffects(
 
     val filePickerLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            uris.forEach { uri ->
-                catchingResult(mapError = { error -> error }) {
-                    hostActivity.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
-                }
-            }
             nativeSendHomeScreenViewModel.resolveSharedUris(
                 sharedUris = uris.map(Uri::toString),
             )
@@ -81,14 +76,6 @@ fun NativeSendPlatformEffects(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickMultipleVisualMedia(100),
         ) { uris ->
-            uris.forEach { uri ->
-                catchingResult(mapError = { error -> error }) {
-                    hostActivity.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
-                }
-            }
             nativeSendHomeScreenViewModel.resolveSharedUris(
                 sharedUris = uris.map(Uri::toString),
             )
@@ -96,18 +83,22 @@ fun NativeSendPlatformEffects(
     val directoryPickerLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) { uri ->
             uri?.let {
-                catchingResult(mapError = { error -> error }) {
+                catchingResult(
+                    mapError = { error ->
+                        SettingError(
+                            title = "保存位置不可用",
+                            message = "无法获得文件夹访问权限，请重新选择",
+                            cause = error,
+                        )
+                    },
+                ) {
                     hostActivity.contentResolver.takePersistableUriPermission(
                         it,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                     )
                 }.onOk { nativeSendSettingScreenViewModel.syncSaveDirectory(uri = uri.toString()) }
                     .onErr { error ->
-                        nativeSendSettingScreenViewModel.showError(
-                            title = "保存位置不可用",
-                            message = "无法获得文件夹访问权限，请重新选择",
-                            cause = error,
-                        )
+                        nativeSendSettingScreenViewModel.reportError(error = error)
                     }
             }
         }
@@ -121,14 +112,18 @@ fun NativeSendPlatformEffects(
         }
     val receiveNotificationPermissionLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted && nativeSendSettingScreenViewModel.canPostReceiveNotifications()) {
-                nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
-            } else if (granted) {
-                openReceiveNotificationSettings(
-                    hostActivity = hostActivity,
-                    nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
-                    notificationSettingsLauncher = notificationSettingsLauncher,
-                )
+            if (granted) {
+                nativeSendSettingScreenViewModel.canPostReceiveNotifications().onOk { canPostNotifications ->
+                    if (canPostNotifications) {
+                        nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
+                    } else {
+                        openReceiveNotificationSettings(
+                            hostActivity = hostActivity,
+                            nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+                            notificationSettingsLauncher = notificationSettingsLauncher,
+                        )
+                    }
+                }
             } else {
                 nativeSendSettingScreenViewModel.showError(
                     title = "通知权限未开启",
@@ -152,45 +147,91 @@ fun NativeSendPlatformEffects(
 
     // 权限申请与界面事件
     LaunchedEffect(key1 = nativeSendHomeScreenViewModel) {
-        if (hasNetworkPermission(hostActivity = hostActivity)) {
-            nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = true)
-        }
-        val missing =
-            buildList {
-                if (!hasNetworkPermission(hostActivity = hostActivity)) add(LOCAL_NETWORK_PERMISSION)
+        catchingResult(
+            mapError = { error ->
+                RuntimeError(
+                    title = "本地网络授权失败",
+                    message = "无法申请本地网络权限：${error.localizedMessage ?: "请在系统设置中检查权限"}",
+                    cause = error,
+                )
+            },
+        ) {
+            if (hasNetworkPermission(hostActivity = hostActivity)) {
+                nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = true)
             }
-        if (missing.isNotEmpty() && !hasRequestedNetworkPermission) {
-            if (LOCAL_NETWORK_PERMISSION in missing) hasRequestedNetworkPermission = true
-            networkAndServicePermissionLauncher.launch(missing.toTypedArray())
+            val missing =
+                buildList {
+                    if (!hasNetworkPermission(hostActivity = hostActivity)) add(LOCAL_NETWORK_PERMISSION)
+                }
+            if (missing.isNotEmpty() && !hasRequestedNetworkPermission) {
+                networkAndServicePermissionLauncher.launch(missing.toTypedArray())
+                if (LOCAL_NETWORK_PERMISSION in missing) hasRequestedNetworkPermission = true
+            }
+        }.onErr { error ->
+            nativeSendHomeScreenViewModel.reportError(error = error)
         }
         nativeSendHomeScreenViewModel.uiEffects.collect { uiEffect ->
-            when (uiEffect) {
-                HomeScreenUiEffect.PickFiles -> filePickerLauncher.launch(arrayOf("*/*"))
-                HomeScreenUiEffect.PickMedia ->
-                    mediaPickerLauncher.launch(
-                        PickVisualMediaRequest(
-                            mediaType = ActivityResultContracts.PickVisualMedia.ImageAndVideo,
-                        ),
-                    )
-                HomeScreenUiEffect.RequestNetworkPermission ->
-                    if (Build.VERSION.SDK_INT >= 37) {
-                        if (hasRequestedNetworkPermission &&
-                            !hostActivity.shouldShowRequestPermissionRationale(LOCAL_NETWORK_PERMISSION) &&
-                            !hasNetworkPermission(hostActivity = hostActivity)
-                        ) {
-                            hostActivity.startActivity(
-                                Intent(
-                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    "package:${hostActivity.packageName}".toUri(),
-                                ),
+            catchingResult(
+                mapError = { error ->
+                    when (uiEffect) {
+                        HomeScreenUiEffect.PickFiles -> {
+                            FileError(
+                                title = "无法选择文件",
+                                message = error.localizedMessage ?: "无法打开文件选择器，请检查系统文件管理器",
+                                cause = error,
                             )
-                        } else {
-                            hasRequestedNetworkPermission = true
-                            networkAndServicePermissionLauncher.launch(arrayOf(LOCAL_NETWORK_PERMISSION))
                         }
-                    } else {
-                        nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = true)
+                        HomeScreenUiEffect.PickMedia -> {
+                            FileError(
+                                title = "无法选择照片",
+                                message = error.localizedMessage ?: "无法打开照片选择器，请检查系统媒体应用",
+                                cause = error,
+                            )
+                        }
+                        HomeScreenUiEffect.RequestNetworkPermission -> {
+                            RuntimeError(
+                                title = "本地网络授权失败",
+                                message = error.localizedMessage ?: "无法申请本地网络权限，请在系统设置中检查权限",
+                                cause = error,
+                            )
+                        }
                     }
+                },
+            ) {
+                when (uiEffect) {
+                    HomeScreenUiEffect.PickFiles -> {
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    }
+                    HomeScreenUiEffect.PickMedia -> {
+                        mediaPickerLauncher.launch(
+                            PickVisualMediaRequest(
+                                mediaType = ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+                            ),
+                        )
+                    }
+                    HomeScreenUiEffect.RequestNetworkPermission -> {
+                        if (Build.VERSION.SDK_INT >= 37) {
+                            if (hasRequestedNetworkPermission &&
+                                !hostActivity.shouldShowRequestPermissionRationale(LOCAL_NETWORK_PERMISSION) &&
+                                !hasNetworkPermission(hostActivity = hostActivity)
+                            ) {
+                                hostActivity.startActivity(
+                                    Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        "package:${hostActivity.packageName}".toUri(),
+                                    ),
+                                )
+                            } else {
+                                networkAndServicePermissionLauncher.launch(arrayOf(LOCAL_NETWORK_PERMISSION))
+                                hasRequestedNetworkPermission = true
+                            }
+                        } else {
+                            nativeSendHomeScreenViewModel.syncNetworkPermission(isGranted = true)
+                        }
+                    }
+                }
+            }.onErr { error ->
+                nativeSendHomeScreenViewModel.reportError(error = error)
             }
         }
     }
@@ -198,57 +239,76 @@ fun NativeSendPlatformEffects(
     // 设置授权与目录选择
     LaunchedEffect(key1 = nativeSendSettingScreenViewModel) {
         nativeSendSettingScreenViewModel.uiEffects.collect { uiEffect ->
-            when (uiEffect) {
-                SettingScreenUiEffect.PickDirectory -> directoryPickerLauncher.launch(null)
-                SettingScreenUiEffect.EnableForegroundService -> {
-                    val servicePermissions =
-                        buildList {
-                            if (!hasNetworkPermission(hostActivity = hostActivity)) add(LOCAL_NETWORK_PERMISSION)
-                            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
-                                    hostActivity,
-                                    Manifest.permission.POST_NOTIFICATIONS,
-                                ) != PackageManager.PERMISSION_GRANTED
+            catchingResult(
+                mapError = { error ->
+                    SettingError(
+                        title = "设置操作失败",
+                        message = error.localizedMessage ?: "无法完成设置操作，请检查系统权限和应用",
+                        cause = error,
+                    )
+                },
+            ) {
+                when (uiEffect) {
+                    SettingScreenUiEffect.PickDirectory -> {
+                        directoryPickerLauncher.launch(null)
+                    }
+                    SettingScreenUiEffect.EnableForegroundService -> {
+                        val servicePermissions =
+                            buildList {
+                                if (!hasNetworkPermission(hostActivity = hostActivity)) add(LOCAL_NETWORK_PERMISSION)
+                                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                                        hostActivity,
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        if (servicePermissions.isEmpty()) {
+                            nativeSendSettingScreenViewModel.enableForegroundServiceAfterPermission()
+                        } else {
+                            isEnablingForegroundService = true
+                            networkAndServicePermissionLauncher.launch(servicePermissions.toTypedArray())
+                            if (LOCAL_NETWORK_PERMISSION in servicePermissions) hasRequestedNetworkPermission = true
+                        }
+                    }
+                    SettingScreenUiEffect.EnableReceiveNotifications -> {
+                        val needsPermission =
+                            Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                                hostActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        if (needsPermission) {
+                            if (hasRequestedReceiveNotificationPermission &&
+                                !hostActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
                             ) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
+                                openReceiveNotificationSettings(
+                                    hostActivity = hostActivity,
+                                    nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+                                    notificationSettingsLauncher = notificationSettingsLauncher,
+                                )
+                            } else {
+                                receiveNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                hasRequestedReceiveNotificationPermission = true
+                            }
+                        } else {
+                            nativeSendSettingScreenViewModel.canPostReceiveNotifications().onOk { canPostNotifications ->
+                                if (canPostNotifications) {
+                                    nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
+                                } else {
+                                    openReceiveNotificationSettings(
+                                        hostActivity = hostActivity,
+                                        nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+                                        notificationSettingsLauncher = notificationSettingsLauncher,
+                                    )
+                                }
                             }
                         }
-                    if (servicePermissions.isEmpty()) {
-                        nativeSendSettingScreenViewModel.enableForegroundServiceAfterPermission()
-                    } else {
-                        isEnablingForegroundService = true
-                        if (LOCAL_NETWORK_PERMISSION in servicePermissions) hasRequestedNetworkPermission = true
-                        networkAndServicePermissionLauncher.launch(servicePermissions.toTypedArray())
                     }
                 }
-                SettingScreenUiEffect.EnableReceiveNotifications -> {
-                    val needsPermission =
-                        Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
-                            hostActivity,
-                            Manifest.permission.POST_NOTIFICATIONS,
-                        ) != PackageManager.PERMISSION_GRANTED
-                    if (needsPermission) {
-                        if (hasRequestedReceiveNotificationPermission &&
-                            !hostActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-                        ) {
-                            openReceiveNotificationSettings(
-                                hostActivity = hostActivity,
-                                nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
-                                notificationSettingsLauncher = notificationSettingsLauncher,
-                            )
-                        } else {
-                            hasRequestedReceiveNotificationPermission = true
-                            receiveNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    } else if (nativeSendSettingScreenViewModel.canPostReceiveNotifications()) {
-                        nativeSendSettingScreenViewModel.enableReceiveNotificationsAfterPermission()
-                    } else {
-                        openReceiveNotificationSettings(
-                            hostActivity = hostActivity,
-                            nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
-                            notificationSettingsLauncher = notificationSettingsLauncher,
-                        )
-                    }
-                }
+            }.onErr { error ->
+                if (uiEffect == SettingScreenUiEffect.EnableForegroundService) isEnablingForegroundService = false
+                nativeSendSettingScreenViewModel.reportError(error = error)
             }
         }
     }
@@ -283,35 +343,41 @@ private fun openReceiveNotificationSettings(
     nativeSendSettingScreenViewModel: NativeSendSettingScreenViewModel,
     notificationSettingsLauncher: ActivityResultLauncher<Intent>,
 ) {
-    val notificationSettingsIntent =
-        if (!NotificationManagerCompat.from(hostActivity).areNotificationsEnabled() ||
-            (
-                Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
-                    hostActivity,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) != PackageManager.PERMISSION_GRANTED
-                )
-        ) {
-            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(
-                android.provider.Settings.EXTRA_APP_PACKAGE,
-                hostActivity.packageName,
+    catchingResult(
+        mapError = { error ->
+            SettingError(
+                title = "无法打开通知设置",
+                message = "无法打开通知设置，请在系统设置中允许 NativeSend 通知",
+                cause = error,
             )
-        } else {
-            Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                .putExtra(
+        },
+    ) {
+        val notificationSettingsIntent =
+            if (!NotificationManagerCompat.from(hostActivity).areNotificationsEnabled() ||
+                (
+                    Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                        hostActivity,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                    )
+            ) {
+                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(
                     android.provider.Settings.EXTRA_APP_PACKAGE,
                     hostActivity.packageName,
-                ).putExtra(
-                    android.provider.Settings.EXTRA_CHANNEL_ID,
-                    NotificationGateway.RECEIVE_CHANNEL_ID,
                 )
-        }
-    catchingResult(mapError = { error -> error }) { notificationSettingsLauncher.launch(notificationSettingsIntent) }.onErr { error ->
-        nativeSendSettingScreenViewModel.showError(
-            title = "无法打开通知设置",
-            message = "无法打开通知设置，请在系统设置中允许 NativeSend 通知",
-            cause = error,
-        )
+            } else {
+                Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(
+                        android.provider.Settings.EXTRA_APP_PACKAGE,
+                        hostActivity.packageName,
+                    ).putExtra(
+                        android.provider.Settings.EXTRA_CHANNEL_ID,
+                        NotificationGateway.RECEIVE_CHANNEL_ID,
+                    )
+            }
+        notificationSettingsLauncher.launch(notificationSettingsIntent)
+    }.onErr { error ->
+        nativeSendSettingScreenViewModel.reportError(error = error)
     }
 }
 
