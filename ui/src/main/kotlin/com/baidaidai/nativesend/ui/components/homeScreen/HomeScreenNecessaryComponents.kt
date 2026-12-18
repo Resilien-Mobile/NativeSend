@@ -18,10 +18,7 @@ import com.baidaidai.nativesend.ui.components.common.BrandMark
 import com.baidaidai.nativesend.ui.components.common.StatusPill
 
 object HomeScreenNecessaryComponents {
-    @OptIn(
-        ExperimentalMaterial3Api::class,
-        ExperimentalMaterial3ExpressiveApi::class,
-    )
+
     @Composable
     fun HomeScreenTopAppBar(
         topAppBarScrollBehavior: TopAppBarScrollBehavior,

@@ -9,5 +9,5 @@ import kotlinx.serialization.Serializable
 data object HomeScreenKey : NativeSendNavigationKey {
     override val title: String get() = "中控"
     @get:DrawableRes
-    override val iconRes: Int get() = R.drawable.material_symbols_home
+    override val iconRes: Int get() = R.drawable.material_symbols_radar
 }

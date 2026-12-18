@@ -21,7 +21,7 @@ omitted.
 
 ## Google Material Design icons
 
-The 24 `ui/src/main/res/drawable/material_symbols_*.xml` assets are converted from
+The `ui/src/main/res/drawable/material_symbols_*.xml` assets are converted from
 the user-supplied Google Material icon SVGs. They are distributed under the
 Apache License, version 2.0.
 

@@ -41,7 +41,13 @@ fun ActiveTransfers(
             SectionHeading(
                 number = null,
                 title = "正在传输",
-                trailing = "${active.size} 个项目",
+                trailingContent = {
+                    Text(
+                        text = "${active.size} 个项目",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
             )
             active.forEach {
                 ActiveTransferCard(

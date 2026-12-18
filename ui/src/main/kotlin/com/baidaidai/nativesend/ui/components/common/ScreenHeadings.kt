@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 fun SectionHeading(
     number: String?,
     title: String,
-    trailing: String? = null,
+    trailingContent: @Composable (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -46,13 +46,7 @@ fun SectionHeading(
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.weight(weight = 1f),
         )
-        if (trailing != null) {
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        trailingContent?.invoke()
     }
 }
 
