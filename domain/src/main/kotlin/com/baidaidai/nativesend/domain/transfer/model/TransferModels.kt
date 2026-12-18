@@ -66,7 +66,6 @@ data class TransferState(
     val peers: List<Peer> = emptyList(),
     val incoming: IncomingRequest? = null,
     val transfers: List<TransferRecord> = emptyList(),
-    val error: String? = null,
 )
 
 data class FileSelectionResult(

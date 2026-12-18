@@ -15,6 +15,8 @@ interface TransferGateway {
 
     fun observeReceivedFiles(): Flow<TransferRecord>
 
+    fun observeErrors(): Flow<TransferError>
+
     suspend fun start(settings: AppSettings): Result<Unit, TransferError>
 
     fun stop()

@@ -18,9 +18,13 @@ import com.baidaidai.nativesend.application.runtime.SyncNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.setting.GetSettingsUseCase
 import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledUseCase
 import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
+import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.service.R
+import com.github.michaelbull.result.mapError
 import com.github.michaelbull.result.onErr
+import com.github.michaelbull.result.onOk
+import com.github.michaelbull.result.runCatching
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -52,17 +56,17 @@ class TransferService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(
-                CHANNEL,
-                "前台接收服务",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "持续运行局域网接收端，自动接收并保存文件"
-                setShowBadge(false)
-            },
-        )
         try {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL,
+                    "前台接收服务",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "持续运行局域网接收端，自动接收并保存文件"
+                    setShowBadge(false)
+                },
+            )
             ServiceCompat.startForeground(
                 this,
                 ID,
@@ -70,9 +74,14 @@ class TransferService : Service() {
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
             )
             syncForegroundServiceStateUseCase(isRunning = true)
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             isStopping = true
-            reportForegroundServiceFailureUseCase(error = error)
+            reportForegroundServiceFailureUseCase(
+                failure = RuntimeError(
+                    message = "前台服务启动失败：${error.localizedMessage ?: "请重新开启服务"}",
+                    cause = error,
+                ),
+            )
             stopSelf()
             return
         }
@@ -84,24 +93,34 @@ class TransferService : Service() {
                     state.transfers.filter {
                         it.status == TransferStatus.Transferring
                     }
-                val errorMessage = state.error
                 val message =
                     when {
                         active.isNotEmpty() -> "正在传输 ${active.size} 个文件 · ${active.sumOf {
                             it.transferredBytes
                         } / 1024} KB"
-                        errorMessage != null -> errorMessage
                         state.isRunning -> "服务端运行中 · 收到文件直接保存 · ${state.localIp}"
                         else -> "接收服务正在启动 · 收到文件后自动保存"
                     }
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (message != lastText && (active.isEmpty() || now - lastPostedAt >= 1_000)) {
-                    getSystemService(NotificationManager::class.java).notify(
-                        ID,
-                        createNotification(message = message),
-                    )
-                    lastText = message
-                    lastPostedAt = now
+                    runCatching {
+                        getSystemService(NotificationManager::class.java).notify(
+                            ID,
+                            createNotification(message = message),
+                        )
+                    }.mapError { error ->
+                        RuntimeError(
+                            message = "无法更新前台服务通知：${error.localizedMessage ?: "请重新开启服务"}",
+                            cause = error,
+                        )
+                    }.onOk {
+                        lastText = message
+                        lastPostedAt = now
+                    }.onErr { failure ->
+                        isStopping = true
+                        reportForegroundServiceFailureUseCase(failure = failure)
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -119,7 +138,10 @@ class TransferService : Service() {
                 serviceScope.launch {
                     setForegroundServiceEnabledUseCase(isEnabled = false).onErr { settingError ->
                         reportForegroundServiceFailureUseCase(
-                            error = settingError.cause ?: IllegalStateException(settingError.message),
+                            failure = RuntimeError(
+                                message = "无法停止前台服务：${settingError.message}",
+                                cause = settingError.cause,
+                            ),
                         )
                     }
                     stopSelf()

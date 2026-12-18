@@ -18,12 +18,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -43,8 +43,8 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val runtimeRevision = MutableStateFlow(0L)
     private val isForegroundRunning = MutableStateFlow(false)
     val foregroundServiceState = isForegroundRunning.asStateFlow()
-    private val runtimeError = MutableSharedFlow<NativeSendError>()
-    val error = runtimeError.asSharedFlow()
+    private val runtimeError = Channel<NativeSendError>(capacity = Channel.UNLIMITED)
+    val error = runtimeError.receiveAsFlow()
     private var isForegroundRequested = false
     private var listenerPort: Int? = null
 
@@ -65,7 +65,17 @@ class TransferRuntimeCoordinator @Inject constructor(
         }
         applicationScope.launch {
             fileGateway.cleanupExpiredSharedFiles().onErr { error ->
-                Log.w("NativeSend", "临时文件清理失败", error.cause)
+                runtimeError.send(element = error)
+            }
+        }
+        applicationScope.launch {
+            transferGateway.observeErrors().collect { error ->
+                runtimeError.send(element = error)
+            }
+        }
+        applicationScope.launch {
+            settingPreferencesRepository.observeErrors().collect { error ->
+                runtimeError.send(element = error)
             }
         }
         applicationScope.launch {
@@ -115,16 +125,7 @@ class TransferRuntimeCoordinator @Inject constructor(
         transferGateway.refresh()
     }
 
-    fun reportForegroundServiceFailure(error: Throwable) {
-        reportForegroundServiceFailure(
-            failure = RuntimeError(
-                message = "前台服务启动失败：${error.localizedMessage ?: "请重新开启服务"}",
-                cause = error,
-            ),
-        )
-    }
-
-    private fun reportForegroundServiceFailure(failure: RuntimeError) {
+    fun reportForegroundServiceFailure(failure: RuntimeError) {
         applicationScope.launch {
             var reportedFailure = failure
             settingPreferencesRepository.syncSettings {
@@ -135,7 +136,7 @@ class TransferRuntimeCoordinator @Inject constructor(
                     cause = failure.cause ?: error.cause,
                 )
             }
-            runtimeError.emit(value = reportedFailure)
+            runtimeError.send(element = reportedFailure)
         }
     }
 
@@ -151,7 +152,7 @@ class TransferRuntimeCoordinator @Inject constructor(
                 request.isForegroundRunning
             ) {
                 foregroundServiceGateway.stopForegroundService().onErr { error ->
-                    runtimeError.emit(value = error)
+                    runtimeError.send(element = error)
                 }
             }
             isForegroundRequested = false
@@ -170,7 +171,7 @@ class TransferRuntimeCoordinator @Inject constructor(
                 request.isForegroundRunning
             ) {
                 foregroundServiceGateway.stopForegroundService().onErr { error ->
-                    runtimeError.emit(value = error)
+                    runtimeError.send(element = error)
                 }
             }
             isForegroundRequested = false
@@ -181,7 +182,7 @@ class TransferRuntimeCoordinator @Inject constructor(
                 .onOk { listenerPort = settings.port.takeIf { transferGateway.observeTransferState().value.isRunning } }
                 .onErr { error ->
                     listenerPort = null
-                    runtimeError.emit(value = error)
+                    runtimeError.send(element = error)
                 }
         } else {
             transferGateway.stop()
