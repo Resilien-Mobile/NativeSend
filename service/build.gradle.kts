@@ -29,6 +29,7 @@ dependencies {
     implementation(libs.kotlin.result)
     implementation(project(":application"))
     implementation(project(":domain"))
+    implementation(project(":core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.hilt.android)

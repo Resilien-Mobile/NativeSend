@@ -3,5 +3,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <application>
         <service android:name="com.baidaidai.nativesend.service.receiver.TransferService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <receiver android:name="com.baidaidai.nativesend.service.receiver.IncomingTransferActionReceiver" android:exported="false" />
     </application>
 </manifest>

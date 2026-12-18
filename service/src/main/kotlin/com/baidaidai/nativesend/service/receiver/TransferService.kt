@@ -18,6 +18,8 @@ import com.baidaidai.nativesend.application.runtime.SyncNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.setting.GetSettingsUseCase
 import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledUseCase
 import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
+import com.baidaidai.nativesend.core.notification.TRANSFER_SERVICE_NOTIFICATION_ID
+import com.baidaidai.nativesend.core.notification.TransferServiceNotificationHost
 import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.domain.transfer.model.TransferState
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
@@ -37,7 +39,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 private const val FOREGROUND_SERVICE_NOTIFICATION_CHANNEL_ID = "local_transfer"
-private const val FOREGROUND_SERVICE_NOTIFICATION_ID = 53317
 private const val STOP_TRANSFER_SERVICE_ACTION = "com.baidaidai.nativesend.STOP_SERVER"
 
 /** 提供 Android 前台服务入口和持续通知；接收监听器的实际生命周期由应用层协调。 */
@@ -52,8 +53,9 @@ class TransferService : Service() {
     @Inject lateinit var hasNetworkPermissionUseCase: HasNetworkPermissionUseCase
     @Inject lateinit var reportForegroundServiceFailureUseCase: ReportForegroundServiceFailureUseCase
 
-    // 传输进度与服务内协程
+    // 传输进度、通知关联与服务内协程
     @Inject lateinit var observeTransferStateUseCase: ObserveTransferStateUseCase
+    @Inject lateinit var transferServiceNotificationHost: TransferServiceNotificationHost
     private val foregroundServiceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serviceLifecycleJob: Job? = null
     private var isServiceStopping = false
@@ -111,6 +113,7 @@ class TransferService : Service() {
     /** 清理服务内协程和持续通知，并向应用层同步服务已经停止。 */
     override fun onDestroy() {
 
+        transferServiceNotificationHost.detachForegroundService(service = this)
         foregroundServiceScope.cancel()
         ServiceCompat.stopForeground(
             this,
@@ -240,7 +243,7 @@ class TransferService : Service() {
      * 根据活动文件进度、接收端状态和本机地址生成持续通知文案。
      *
      * @param transferState 最新传输快照；优先展示活动文件数量和已传字节，否则展示接收监听器及本机地址。
-     * @return 适合持续通知展示的传输、待启动或直接接收保存状态说明。
+     * @return 适合持续通知展示的待审批、传输或监听状态说明，不暗示前台服务会自动接受。
      */
     private fun createTransferProgressMessage(
         transferState: TransferState
@@ -251,8 +254,14 @@ class TransferService : Service() {
             it.status == TransferStatus.Transferring
 
         }
+        val incomingRequest = transferState.incoming
         return when {
 
+            incomingRequest != null -> {
+
+                "来自 ${incomingRequest.peer.alias} 的接收请求待确认"
+
+            }
             activeTransfers.isNotEmpty() -> {
 
                 "正在传输 ${activeTransfers.size} 个文件 · ${activeTransfers.sumOf { it.transferredBytes } / 1024} KB"
@@ -260,12 +269,12 @@ class TransferService : Service() {
             }
             transferState.isRunning -> {
 
-                "服务端运行中 · 收到文件直接保存 · ${transferState.localIp}"
+                "局域网接收监听中 · ${transferState.localIp}"
 
             }
             else -> {
 
-                "接收服务正在启动 · 收到文件后自动保存"
+                "接收服务正在启动"
 
             }
 
@@ -284,11 +293,16 @@ class TransferService : Service() {
         runCatching {
 
             createForegroundServiceNotificationChannel()
+            val serviceNotification = createForegroundServiceNotification(statusMessage = "接收服务正在启动")
             ServiceCompat.startForeground(
                 this,
-                FOREGROUND_SERVICE_NOTIFICATION_ID,
-                createForegroundServiceNotification(statusMessage = "接收服务正在启动 · 收到文件后自动保存"),
+                TRANSFER_SERVICE_NOTIFICATION_ID,
+                serviceNotification,
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
+            )
+            transferServiceNotificationHost.attachForegroundService(
+                service = this,
+                serviceNotification = serviceNotification,
             )
             syncForegroundServiceStateUseCase(isRunning = true)
 
@@ -314,7 +328,7 @@ class TransferService : Service() {
                 )
                     .apply {
 
-                        description = "持续运行局域网接收端，自动接收并保存文件"
+                        description = "持续监听局域网接收请求，按用户的接收选择保存内容"
                         setShowBadge(false)
 
                     },
@@ -380,7 +394,7 @@ class TransferService : Service() {
     }
 
     /**
-     * 发布新的持续通知，将平台更新失败转换为可交互呈现的运行时领域错误。
+     * 保存最新持续通知，审批期间不覆盖 CallStyle，将平台更新失败转换为运行时领域错误。
      *
      * @param statusMessage 本次通知展示的当前接收或传输状态；调用方负责过滤相同内容并限制更新频率。
      * @return 通知更新结果；平台通知 API 失败时返回运行时领域错误，供调用方停止服务并上报。
@@ -390,11 +404,10 @@ class TransferService : Service() {
     ): Result<Unit, RuntimeError> =
         runCatching {
 
-            getSystemService(NotificationManager::class.java)
-                .notify(
-                    FOREGROUND_SERVICE_NOTIFICATION_ID,
-                    createForegroundServiceNotification(statusMessage = statusMessage),
-                )
+            transferServiceNotificationHost.updateServiceNotification(
+                service = this,
+                serviceNotification = createForegroundServiceNotification(statusMessage = statusMessage),
+            )
 
         }
             .mapError { error ->

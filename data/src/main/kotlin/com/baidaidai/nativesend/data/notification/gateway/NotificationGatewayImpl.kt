@@ -1,26 +1,21 @@
 package com.baidaidai.nativesend.data.notification.gateway
 
-import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
-import com.baidaidai.nativesend.core.R
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.notification.error.NotificationError
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
 import com.baidaidai.nativesend.domain.notification.gateway.RECEIVE_NOTIFICATION_CHANNEL_ID
 import com.baidaidai.nativesend.domain.transfer.model.Direction
+import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.github.michaelbull.result.Ok
@@ -34,13 +29,17 @@ import javax.inject.Singleton
 private const val RECEIVED_FILE_NOTIFICATION_ID = 1001
 
 /**
- * 为已提交的接收文件发布独立通知，通知渠道和权限检查均在领域结果边界内执行。
+ * 为接收审批与已提交文件提供通知领域接口，将审批通知的交互实现交给专属组件。
  *
  * @property context 应用级 Context，用于系统通知服务、权限检查和文件打开 PendingIntent；通知入口可在应用进程退出后使用。
+ * @property incomingTransferNotifications 将真实前台服务通知切换为 CallStyle，系统拒绝与接听分别拒收和接收。
+ * @property deviceNotificationIcons 复用审批图标规则，为已完成接收记录绘制原发送平台的图标。
  */
 @Singleton
 class NotificationGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val incomingTransferNotifications: IncomingTransferNotifications,
+    private val deviceNotificationIcons: DeviceNotificationIcons,
 ) : NotificationGateway {
 
     // Android 系统通知服务
@@ -54,7 +53,33 @@ class NotificationGatewayImpl @Inject constructor(
 
     }
 
-    // 接收通知频道与系统能力检查
+    // 后台接收审批通知
+
+    /**
+     * 为尚未决定的来件发布系统 CallStyle，不受接收完成提醒开关影响。
+     *
+     * @param incomingRequest 当前待审批接收批次，用于展示来源并绑定操作身份。
+     * @return 已关联服务并发布为 true，审批频道或通知禁用、服务未关联为 false；平台失败为通知领域错误。
+     */
+    override fun postIncomingTransferNotification(
+        incomingRequest: IncomingRequest,
+    ): Result<Boolean, NotificationError> = incomingTransferNotifications.postIncomingTransferNotification(
+        incomingRequest = incomingRequest,
+    )
+
+    /**
+     * 为仍匹配的审批恢复持续服务通知，已恢复或服务停止时保持幂等。
+     *
+     * @param requestId 已响应、取消或过期的待审批批次标识。
+     * @return 该通知的清理结果；平台失败为通知领域错误，不影响其他通知。
+     */
+    override fun clearIncomingTransferNotification(
+        requestId: String,
+    ): Result<Unit, NotificationError> = incomingTransferNotifications.clearIncomingTransferNotification(
+        requestId = requestId,
+    )
+
+    // 接收完成通知频道与系统能力检查
 
     /** 创建或更新接收完成通知渠道，保留 Android 对用户已修改渠道设置的控制。 */
     private fun ensureReceivedFileNotificationChannel() {
@@ -101,34 +126,11 @@ class NotificationGatewayImpl @Inject constructor(
         ) {
 
             ensureReceivedFileNotificationChannel()
-            if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-
-                return@catchingResult false
-
-            }
-            if (!NotificationManagerCompat
-                    .from(context)
-                    .areNotificationsEnabled()) return@catchingResult false
-            val channel = requireNotNull(value = notificationManager.getNotificationChannel(RECEIVE_NOTIFICATION_CHANNEL_ID)) {
-
-                "无法创建接收通知渠道"
-
-            }
-            if (channel.importance == NotificationManager.IMPORTANCE_NONE) return@catchingResult false
-            val groupId = channel.group
-            if (groupId != null && notificationManager
-                    .getNotificationChannelGroup(groupId)
-                    ?.isBlocked == true) {
-
-                return@catchingResult false
-
-            }
-            true
+            canPostNotificationChannel(
+                context = context,
+                notificationManager = notificationManager,
+                channelId = RECEIVE_NOTIFICATION_CHANNEL_ID,
+            )
 
         }
 
@@ -137,7 +139,7 @@ class NotificationGatewayImpl @Inject constructor(
     /**
      * 仅为已提交的接收文件发布通知；权限关闭时返回 false，发布失败则返回通知领域错误。
      *
-     * @param record 已成功提交保存的接收记录；必须为 Receive、Completed 且 URI 非空，文件名、来源和类型用于构造通知。
+     * @param record 已成功提交保存的接收记录；必须为 Receive、Completed 且 URI 非空，文件名、来源、类型及发送平台快照用于构造通知。
      * @return 成功发布时为 true；记录不满足完成条件、缺少 URI 或通知禁用时为 false，频道检查或平台发布失败时返回通知领域错误。
      */
     override fun postReceivedFileNotification(
@@ -179,7 +181,18 @@ class NotificationGatewayImpl @Inject constructor(
                                 context,
                                 RECEIVE_NOTIFICATION_CHANNEL_ID,
                             )
-                            .setSmallIcon(R.drawable.ic_notification)
+                            .setSmallIcon(
+                                deviceNotificationIcons.resolveDeviceIconResource(
+                                    devicePlatform = record.peerDevicePlatform,
+                                    deviceType = record.peerDeviceType,
+                                ),
+                            )
+                            .setLargeIcon(
+                                deviceNotificationIcons.createDeviceAvatar(
+                                    devicePlatform = record.peerDevicePlatform,
+                                    deviceType = record.peerDeviceType,
+                                ),
+                            )
                             .setContentTitle(getReceivedFileNotificationTitle(mimeType = record.mimeType))
                             .setContentText("${record.fileName} · 来自 ${record.peerName}")
                             .setContentIntent(open)

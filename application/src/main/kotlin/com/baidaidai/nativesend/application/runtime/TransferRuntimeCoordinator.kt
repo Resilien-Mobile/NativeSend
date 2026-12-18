@@ -9,6 +9,7 @@ import com.baidaidai.nativesend.domain.runtime.gateway.ForegroundServiceGateway
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.setting.repository.SettingPreferencesRepository
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
+import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
@@ -18,7 +19,9 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -35,6 +38,7 @@ import kotlinx.coroutines.launch
  * @property notificationGateway 文件成功保存后按当前偏好发布系统接收通知的适配接口。
  * @property fileGateway 初始化时清理过期共享缓存的文件适配接口。
  * @property applicationScope 与进程同寿命的协程作用域，承载错误转发、接收通知和运行策略订阅。
+ * @property incomingTransferNotificationCoordinator 在界面隐藏时显示接收审批通知，并随审批和界面回流清除通知。
  */
 @Singleton
 class TransferRuntimeCoordinator @Inject constructor(
@@ -44,6 +48,7 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val notificationGateway: NotificationGateway,
     private val fileGateway: FileGateway,
     @ApplicationScope private val applicationScope: CoroutineScope,
+    private val incomingTransferNotificationCoordinator: IncomingTransferNotificationCoordinator,
 ) {
 
     // 生命周期与重算触发
@@ -62,6 +67,12 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val pendingRuntimeErrors = Channel<NativeSendError>(capacity = Channel.UNLIMITED)
     val runtimeErrorEvents = pendingRuntimeErrors.receiveAsFlow()
 
+    // 前台接收完成事件，与系统通知共用单一底层事件消费者
+    private val mutableForegroundReceivedFiles = MutableSharedFlow<TransferRecord>(extraBufferCapacity = 64)
+
+    /** 仅广播界面可见时提交成功的文件；不回放后台接收事件，也不分流底层通知队列。 */
+    val foregroundReceivedFiles = mutableForegroundReceivedFiles.asSharedFlow()
+
     // 初始化与外部生命周期输入
 
     /** 仅执行一次后台订阅注册，并清理过期共享缓存。 */
@@ -79,7 +90,13 @@ class TransferRuntimeCoordinator @Inject constructor(
         cleanupExpiredSharedContent()
         forwardRuntimeErrors(sourceErrorEvents = transferGateway.observeErrors())
         forwardRuntimeErrors(sourceErrorEvents = settingPreferencesRepository.observeErrors())
-        observeReceivedFilesForNotifications()
+        observeReceivedFilesForUserFeedback()
+        forwardRuntimeErrors(
+            sourceErrorEvents = incomingTransferNotificationCoordinator.observeIncomingTransferNotifications(
+                applicationVisibilityState = applicationVisibilityState,
+                foregroundServiceRunningState = mutableForegroundServiceRunningState,
+            ),
+        )
         observeRuntimeLifecycleRequests()
 
     }
@@ -136,6 +153,23 @@ class TransferRuntimeCoordinator @Inject constructor(
     }
 
     // 错误转发与前台服务失败恢复
+
+    /**
+     * 将通知操作等平台入口产生的领域错误加入运行时队列，等待界面主动收集并确认。
+     *
+     * @param error 已包装并保留原始原因的领域错误，不放入页面或传输状态对象。
+     */
+    fun reportRuntimeError(
+        error: NativeSendError,
+    ) {
+
+        applicationScope.launch {
+
+            pendingRuntimeErrors.send(element = error)
+
+        }
+
+    }
 
     /**
      * 前台服务失败时撤销持久化启用状态，并将原始或合并后的领域错误上报。
@@ -209,8 +243,8 @@ class TransferRuntimeCoordinator @Inject constructor(
 
     }
 
-    /** 观察已经提交保存的接收文件，并根据当前偏好发送系统通知。 */
-    private fun observeReceivedFilesForNotifications() {
+    /** 以单一消费者处理保存完成事件，向可见界面广播并按偏好发布接收完成通知。 */
+    private fun observeReceivedFilesForUserFeedback() {
 
         applicationScope.launch {
 
@@ -218,6 +252,11 @@ class TransferRuntimeCoordinator @Inject constructor(
                 .observeReceivedFiles()
                 .collect { receivedFile ->
 
+                    if (applicationVisibilityState.value) {
+
+                        mutableForegroundReceivedFiles.emit(value = receivedFile)
+
+                    }
                     if (settingPreferencesRepository
                             .observeSettings()
                             .first()
@@ -310,7 +349,8 @@ class TransferRuntimeCoordinator @Inject constructor(
         }
         syncForegroundServiceWithPreferences(transferRuntimeRequest = transferRuntimeRequest)
         val shouldRunTransferListener = transferRuntimeRequest.isApplicationVisible ||
-            (appSettings.isForegroundServiceEnabled && transferRuntimeRequest.isForegroundServiceRunning)
+            (appSettings.isForegroundServiceEnabled &&
+                (transferRuntimeRequest.isForegroundServiceRunning || isForegroundServiceStartRequested))
         if (shouldRunTransferListener) {
 
             startTransferListener(appSettings = appSettings)
