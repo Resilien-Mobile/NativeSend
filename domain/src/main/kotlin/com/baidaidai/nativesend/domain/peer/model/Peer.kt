@@ -1,5 +1,17 @@
 package com.baidaidai.nativesend.domain.peer.model
 
+/**
+ * 附近设备的证书标识、可连接地址与发现信息。
+ *
+ * @property fingerprint 对端对外公告的证书指纹，用于稳定识别设备及校验 HTTPS 连接。
+ * @property alias 对端公布的用户可见设备名称。
+ * @property ip 对端当前可连接的局域网地址，不包含协议和端口。
+ * @property port 对端 LocalSend 服务端口，未明确提供时使用协议默认端口。
+ * @property protocol 对端公告的连接协议，决定使用 HTTP 或 HTTPS。
+ * @property deviceModel 对端公告的设备型号，可为空；仅用于界面识别设备。
+ * @property deviceType 对端公告的设备类别，供选择设备图标使用。
+ * @property lastSeen 最近一次发现该设备时的 Unix 毫秒时间，用于清理过期设备。
+ */
 data class Peer(
     val fingerprint: String,
     val alias: String,
@@ -10,5 +22,12 @@ data class Peer(
     val deviceType: String = "mobile",
     val lastSeen: Long = System.currentTimeMillis(),
 ) {
-    val id: String get() = fingerprint.ifBlank { "$ip:$port" }
+
+    /** 优先使用证书指纹标识设备，未完成身份交换时按地址和端口识别。 */
+    val id: String get() = fingerprint.ifBlank {
+
+        "$ip:$port"
+
+    }
+
 }
