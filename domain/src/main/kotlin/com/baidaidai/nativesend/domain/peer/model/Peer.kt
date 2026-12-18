@@ -8,7 +8,7 @@ package com.baidaidai.nativesend.domain.peer.model
  * @property ip 对端当前可连接的局域网地址，不包含协议和端口。
  * @property port 对端 LocalSend 服务端口，未明确提供时使用协议默认端口。
  * @property protocol 对端公告的连接协议，决定使用 HTTP 或 HTTPS。
- * @property deviceModel 对端公告的设备型号，可为空；仅用于界面识别设备。
+ * @property deviceModel 对端公告的设备型号，可为空；用于界面型号展示及平台图标识别，不参与身份校验。
  * @property deviceType 对端公告的设备类别，供选择设备图标使用。
  * @property lastSeen 最近一次发现该设备时的 Unix 毫秒时间，用于清理过期设备。
  */
@@ -23,11 +23,20 @@ data class Peer(
     val lastSeen: Long = System.currentTimeMillis(),
 ) {
 
+    // 稳定连接标识
     /** 优先使用证书指纹标识设备，未完成身份交换时按地址和端口识别。 */
     val id: String get() = fingerprint.ifBlank {
 
         "$ip:$port"
 
     }
+
+    // 平台图标分类
+    /** 依据公告型号及形态提供平台图标；未知型号保持 Unknown，不按用户别名猜测操作系统。 */
+    val devicePlatform: DevicePlatform
+        get() = resolveDevicePlatform(
+            deviceModel = deviceModel,
+            deviceType = deviceType,
+        )
 
 }

@@ -25,7 +25,7 @@ internal class LocalSendProtocolCodec(
     /**
      * 根据最新偏好生成本机公告及协商请求使用的设备信息。
      *
-     * @return 含当前别名、设备型号、本机指纹、监听端口及 HTTPS 协议声明的 LocalSend 2.2 设备 JSON。
+     * @return 含当前别名、带 Android 标记的设备型号、本机指纹、监听端口及 HTTPS 声明的标准 LocalSend 2.2 设备 JSON。
      */
     fun createLocalDeviceInfo(): JSONObject {
 
@@ -41,7 +41,7 @@ internal class LocalSendProtocolCodec(
             )
             .put(
                 "deviceModel",
-                Build.MODEL,
+                "Android ${Build.MODEL}",
             )
             .put(
                 "deviceType",

@@ -1,5 +1,7 @@
 package com.baidaidai.nativesend.domain.transfer.model
 
+import com.baidaidai.nativesend.domain.peer.model.DevicePlatform
+
 /**
  * 单个文件的传输进度、终止状态以及保存后的内容位置。
  *
@@ -14,6 +16,8 @@ package com.baidaidai.nativesend.domain.transfer.model
  * @property mimeType 文件内容类型，用于构造打开文件的系统入口及接收完成通知。
  * @property uri 可供本机打开的内容位置，尚未保存时可以为空。
  * @property error 该文件的结果说明；需要用户确认的完整领域错误通过独立事件流发送。
+ * @property peerDevicePlatform 创建记录时识别的对端平台，接收完成通知保留此值而不依赖设备继续在线。
+ * @property peerDeviceType 对端公告的手机、电脑等形态，平台未知时用于通知图标兜底。
  */
 data class TransferRecord(
     val id: String,
@@ -27,6 +31,8 @@ data class TransferRecord(
     val uri: String? = null,
     val mimeType: String = "application/octet-stream",
     val error: String? = null,
+    val peerDevicePlatform: DevicePlatform = DevicePlatform.Unknown,
+    val peerDeviceType: String = "",
 ) {
 
     /** 返回界面展示的完成比例；零字节文件完成后显示为 100%。 */

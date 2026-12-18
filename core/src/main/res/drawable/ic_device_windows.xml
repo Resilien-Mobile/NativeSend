@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Devicons windows11-original.svg, revision 32fe1d3b3f36ad11f90ab94f7db59738139c2bf6; MIT license in assets/licenses. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+    <path
+        android:fillColor="#0078D4"
+        android:pathData="M67.328,67.331 h60.669 V128 H67.328 z m-67.325,0 h60.669 V128 H0.003 z M67.328,0 h60.669 v60.669 H67.328 z M0.003,0 h60.669 v60.669 H0.003 z" />
+</vector>

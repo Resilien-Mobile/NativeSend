@@ -55,3 +55,27 @@ The conversion retains visible vector paths and the 24dp dimensions, omits fully
 transparent SVG paths, and normalizes the fill for Material theme tinting. The
 forward arrow, send and document resources enable automatic RTL mirroring to
 preserve their previous behavior.
+
+## Devicons device-platform logos
+
+The `core/src/main/res/drawable/ic_device_apple.xml`, `ic_device_android.xml`,
+`ic_device_windows.xml` and `ic_device_linux.xml` resources adapt Devicons SVGs
+into Android VectorDrawable paths for notification device icons.
+
+- Project: [Devicons](https://github.com/devicons/devicon)
+- Revision: `32fe1d3b3f36ad11f90ab94f7db59738139c2bf6`
+- Sources: [Apple](https://github.com/devicons/devicon/blob/32fe1d3b3f36ad11f90ab94f7db59738139c2bf6/icons/apple/apple-original.svg),
+  [Android](https://github.com/devicons/devicon/blob/32fe1d3b3f36ad11f90ab94f7db59738139c2bf6/icons/android/android-original.svg),
+  [Windows 11](https://github.com/devicons/devicon/blob/32fe1d3b3f36ad11f90ab94f7db59738139c2bf6/icons/windows11/windows11-original.svg),
+  [Linux Tux](https://github.com/devicons/devicon/blob/32fe1d3b3f36ad11f90ab94f7db59738139c2bf6/icons/linux/linux-plain.svg).
+- License: MIT. The complete upstream license is included in
+  [Devicons-MIT.txt](core/src/main/assets/licenses/Devicons-MIT.txt) and packaged
+  in the application assets.
+
+The conversion preserves every source path, the original solid fills and the
+Linux silhouette's even-odd fill rule. Linux uses the upstream plain Tux vector,
+which does not require gradient approximation. Platform logos identify the
+sending device and do not imply endorsement by their respective owners.
+
+The neutral phone, desktop and unknown-device vector resources are authored
+for NativeSend and do not copy additional third-party artwork.

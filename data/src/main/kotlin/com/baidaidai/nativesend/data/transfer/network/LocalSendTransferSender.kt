@@ -269,7 +269,7 @@ internal class LocalSendTransferSender(
         }
 
     /**
-     * 为本批次每个文件建立等待记录，记录 ID 由批次与文件 ID 组成。
+     * 为本批次每个文件建立等待记录，同时保存对端平台与形态，记录 ID 由批次与文件 ID 组成。
      *
      * @param sendingSession 已注册的发送批次，提供记录 ID 前缀与接收设备名称。
      * @param sharedFiles 完整待发送清单，每项立即在状态存储中创建 Waiting 记录，尚不读取文件内容。
@@ -286,6 +286,8 @@ internal class LocalSendTransferSender(
                     id = "${sendingSession.localSessionId}:${sharedFile.id}",
                     fileName = sharedFile.name,
                     peerName = sendingSession.targetPeer.alias,
+                    peerDevicePlatform = sendingSession.targetPeer.devicePlatform,
+                    peerDeviceType = sendingSession.targetPeer.deviceType,
                     direction = Direction.Send,
                     totalBytes = sharedFile.size,
                     mimeType = sharedFile.mimeType,
