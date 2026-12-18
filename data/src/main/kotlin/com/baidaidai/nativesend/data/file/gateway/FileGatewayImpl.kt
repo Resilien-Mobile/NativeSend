@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.file.gateway.FileGateway
+import com.baidaidai.nativesend.domain.file.model.MAX_RECEIVED_CHARACTERS_BYTES
 import com.baidaidai.nativesend.domain.transfer.model.FileSelectionResult
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.github.michaelbull.result.Err
@@ -16,7 +17,10 @@ import com.github.michaelbull.result.fold
 import com.github.michaelbull.result.get
 import com.github.michaelbull.result.onErr
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,7 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 解析 Android 共享 URI 并管理必要的临时缓存，向应用层返回文件领域结果。
+ * 解析 Android 共享 URI、读取已保存文字并管理临时缓存，向应用层返回文件领域结果。
  *
  * @property context 应用级 Context，用于访问 ContentResolver、共享内容授权和仅属于应用的临时缓存目录。
  */
@@ -290,6 +294,85 @@ class FileGatewayImpl @Inject constructor(
         }
 
     }
+
+    // 已保存接收文字读取
+
+    /**
+     * 在 IO 调度器完整读取已保存文字，按实际流长度限制内存并严格验证 UTF-8，不依赖文件声明大小。
+     *
+     * @param receivedFileUri 已提交保存的本机文件 URI，ContentResolver 必须能够取得可读内容流。
+     * @return 不超过 256 KiB 的完整原文；超限直接返回错误，读取、关闭或 UTF-8 解码异常保留原因为文件领域错误。
+     */
+    override suspend fun readReceivedCharacters(
+        receivedFileUri: String,
+    ): Result<String, FileError> = catchingResult(
+        mapError = { error ->
+
+            FileError(
+                title = "无法读取收到的文本",
+                message = "无法完整读取文本，文件可能不可读或不是有效的 UTF-8 文本：${error.localizedMessage ?: "未知错误"}",
+                cause = error,
+            )
+
+        },
+    ) {
+
+        withContext(context = Dispatchers.IO) {
+
+            val receivedFileInputStream = context.contentResolver.openInputStream(Uri.parse(receivedFileUri))
+                ?: return@withContext Err(
+                    error = FileError(
+                        title = "无法读取收到的文本",
+                        message = "无法打开已保存的文本文件，请检查保存位置和读取授权",
+                    ),
+                )
+            receivedFileInputStream.use { contentInputStream ->
+
+                val charactersOutputStream = ByteArrayOutputStream()
+                val readBuffer = ByteArray(size = 8 * 1024)
+                var actualBytesRead = 0
+                while (true) {
+
+                    // 只多读取一个探测字节，区分完整的边界大小正文与超限文件。
+                    val maximumReadCount = minOf(readBuffer.size, MAX_RECEIVED_CHARACTERS_BYTES - actualBytesRead + 1)
+                    var readCount = contentInputStream.read(readBuffer, 0, maximumReadCount)
+                    if (readCount < 0) break
+                    if (readCount == 0) {
+
+                        val nextByte = contentInputStream.read()
+                        if (nextByte < 0) break
+                        readBuffer[0] = nextByte.toByte()
+                        readCount = 1
+
+                    }
+                    actualBytesRead += readCount
+                    if (actualBytesRead > MAX_RECEIVED_CHARACTERS_BYTES) {
+
+                        return@use Err(
+                            error = FileError(
+                                title = "文本过大，无法直接复制",
+                                message = "文本已保存，但实际内容超过前台复制的 256 KiB 限制，请打开原文件。不会截断正文。",
+                            ),
+                        )
+
+                    }
+                    charactersOutputStream.write(readBuffer, 0, readCount)
+
+                }
+                val completeCharacters = Charsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(charactersOutputStream.toByteArray()))
+                    .toString()
+                Ok(value = completeCharacters)
+
+            }
+
+        }
+
+    }
+        .flatten()
 
     // 共享缓存过期清理
 

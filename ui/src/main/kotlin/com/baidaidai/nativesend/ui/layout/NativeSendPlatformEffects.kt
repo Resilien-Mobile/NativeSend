@@ -60,6 +60,12 @@ fun NativeSendPlatformEffects(
     val hostWindow = hostActivity.window
     val shouldUseDarkSystemBarIcons = MaterialTheme.colorScheme.surface.luminance() > 0.5f
 
+    // 用户主动请求的接收文字与链接系统操作
+    ReceivedCharactersPlatformEffects(
+        nativeSendHomeScreenViewModel = nativeSendHomeScreenViewModel,
+        hostActivity = hostActivity,
+    )
+
     // 权限请求状态
     var hasRequestedNetworkPermission by rememberSaveable {
 

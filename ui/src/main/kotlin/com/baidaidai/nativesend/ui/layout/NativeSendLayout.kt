@@ -27,6 +27,7 @@ import com.baidaidai.nativesend.domain.error.NativeSendError
 import com.baidaidai.nativesend.ui.components.common.FloatingNavigationBar
 import com.baidaidai.nativesend.ui.components.common.FloatingNavigationBarItem
 import com.baidaidai.nativesend.ui.components.common.IncomingTransferDialog
+import com.baidaidai.nativesend.ui.components.common.ReceivedCharactersDialog
 import com.baidaidai.nativesend.ui.components.common.WarningDialog
 import com.baidaidai.nativesend.ui.components.homeScreen.HomeScreenDialogs
 import com.baidaidai.nativesend.ui.components.homeScreen.HomeScreenNecessaryComponents
@@ -62,6 +63,7 @@ fun NativeSendLayout(
 
     // 全局收发确认与操作反馈
     val incomingRequest = transferState.incoming
+    val receivedCharacters by nativeSendHomeScreenViewModel.receivedCharacters.collectAsStateWithLifecycle()
     val homeScreenMessage by nativeSendHomeScreenViewModel.homeScreenMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember {
 
@@ -239,19 +241,27 @@ fun NativeSendLayout(
 
     }
 
-    // 错误统一确认，接收请求跨页面显示
+    // 有时限的接收请求优先，已收集错误保留到审批后确认
     val error = currentError
-    if (error != null) {
+    val currentReceivedCharacters = receivedCharacters
+    if (incomingRequest != null) {
+
+        IncomingTransferDialog(
+            incomingRequest = incomingRequest,
+            homeScreenActions = nativeSendHomeScreenViewModel,
+        )
+
+    } else if (error != null) {
 
         WarningDialog(
             error = error,
             onDismiss = onErrorConfirmed,
         )
 
-    } else if (incomingRequest != null) {
+    } else if (currentReceivedCharacters != null) {
 
-        IncomingTransferDialog(
-            incomingRequest = incomingRequest,
+        ReceivedCharactersDialog(
+            receivedCharacters = currentReceivedCharacters,
             homeScreenActions = nativeSendHomeScreenViewModel,
         )
 

@@ -88,6 +88,47 @@ interface HomeScreenActions {
         transferRecordId: String
     )
 
+    // 前台接收文字与链接
+    /**
+     * 复制待审批请求中已证明完整的文字，不替用户接受或拒绝该请求。
+     *
+     * @param incomingRequestId 当前待审批请求标识；过期请求不执行复制。
+     * @param sharedFileId 请求中包含完整正文的文件标识，不复制本机文件 URI 或截断预览。
+     */
+    fun copyIncomingCharacters(
+        incomingRequestId: String,
+        sharedFileId: String,
+    )
+
+    /**
+     * 复制当前接收完成弹窗中的完整文本，保持原文空白并保留弹窗。
+     *
+     * @param transferRecordId 当前弹窗所对应的已完成接收记录标识，避免旧回调复制下一条内容。
+     */
+    fun copyReceivedCharacters(
+        transferRecordId: String,
+    )
+
+    /**
+     * 请求根布局用系统查看入口打开已保存文本中的合法链接，不发起电话呼叫或自动跳转。
+     *
+     * @param transferRecordId 当前接收完成弹窗的记录标识；仅正文为单个受支持 URI 时执行。
+     */
+    fun openReceivedUri(
+        transferRecordId: String,
+    )
+
+    /**
+     * 清除当前接收完成文本并继续展示等待中的下一条，不删除已经保存的文件。
+     *
+     * @param transferRecordId 用户关闭的当前接收记录标识；过期关闭回调不会清除新文本。
+     */
+    fun clearReceivedCharacters(
+        transferRecordId: String,
+    )
+
+
+
     /** 发布一次本地网络授权请求，由根布局选择系统授权弹窗或应用设置入口。 */
     fun requestLocalNetworkPermission()
     // 页面交互与反馈

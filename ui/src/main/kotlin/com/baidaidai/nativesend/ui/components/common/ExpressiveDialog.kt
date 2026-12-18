@@ -7,6 +7,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 
 /**
  * 为确认类弹窗提供统一插槽与说明分隔，正文的高度和滚动由调用方控制。
@@ -18,6 +19,7 @@ import androidx.compose.ui.unit.dp
  * @param title 可选的弹窗标题组合插槽。
  * @param subtitle 可选的说明组合插槽，和正文同时存在时在两者之间插入分隔线。
  * @param content 可选的正文组合插槽，需要滚动或高度限制时由传入内容提供。
+ * @param dialogProperties 弹窗的系统关闭策略；需要用户明确选择时禁用返回和外部点击关闭。
  */
 @Composable
 fun ExpressiveDialog(
@@ -28,6 +30,7 @@ fun ExpressiveDialog(
     title: @Composable (() -> Unit)? = null,
     subtitle: @Composable (() -> Unit)? = null,
     content: @Composable (() -> Unit)? = null,
+    dialogProperties: DialogProperties = DialogProperties(),
 ) {
 
     AlertDialog(
@@ -36,6 +39,7 @@ fun ExpressiveDialog(
         dismissButton = dismissButton,
         icon = icon,
         title = title,
+        properties = dialogProperties,
         text = if (subtitle != null || content != null) {
 
             {

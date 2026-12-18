@@ -3,24 +3,32 @@ package com.baidaidai.nativesend.ui.model
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.baidaidai.nativesend.application.file.AddCharactersUseCase
+import com.baidaidai.nativesend.application.file.ReadReceivedCharactersUseCase
 import com.baidaidai.nativesend.application.file.ResolveSharedUrisUseCase
 import com.baidaidai.nativesend.application.runtime.HasNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.runtime.SyncNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.runtime.SyncUiVisibilityUseCase
 import com.baidaidai.nativesend.application.transfer.AbortTransferUseCase
+import com.baidaidai.nativesend.application.transfer.ObserveForegroundReceivedFilesUseCase
 import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
 import com.baidaidai.nativesend.application.transfer.RefreshPeersUseCase
 import com.baidaidai.nativesend.application.transfer.RegisterPeerUseCase
 import com.baidaidai.nativesend.application.transfer.RespondToTransferUseCase
 import com.baidaidai.nativesend.application.transfer.SendFilesUseCase
 import com.baidaidai.nativesend.domain.error.NativeSendError
+import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.ui.uistate.HomeScreenActions
 import com.baidaidai.nativesend.ui.uistate.HomeScreenDialog
 import com.baidaidai.nativesend.ui.uistate.HomeScreenUiEffect
 import com.baidaidai.nativesend.ui.uistate.HomeScreenUiState
+import com.baidaidai.nativesend.ui.uistate.ReceivedCharacters
+import com.baidaidai.nativesend.ui.uistate.ReceivedCharactersAction
+import com.baidaidai.nativesend.ui.uistate.ReceivedCharactersActionType
+import com.baidaidai.nativesend.ui.uistate.resolveIncomingCharactersUri
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,6 +54,8 @@ import kotlinx.coroutines.launch
  * @property sendFilesUseCase 将已选项目发送到确认的目标，返回领域失败供页面错误流报告。
  * @property respondToTransferUseCase 将接收或拒绝决定提交给指定待审批申请。
  * @property abortTransferUseCase 根据文件传输记录定位并中止所属收发会话。
+ * @param observeForegroundReceivedFilesUseCase 提供仅在界面可见时保存完成的接收事件，不争抢接收通知队列。
+ * @property readReceivedCharactersUseCase 从已完成的接收记录完整读取受大小约束的 UTF-8 正文，失败返回文件领域错误。
  * @property hasNetworkPermissionUseCase 查询当前局域网授权，决定是否先请求系统权限。
  * @property syncUiVisibilityUseCase 同步界面可见生命周期，供运行时决定是否保持接收监听。
  * @property syncNetworkPermissionUseCase 同步最新局域网授权，协调监听服务的启动或停止。
@@ -63,6 +73,9 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     private val sendFilesUseCase: SendFilesUseCase,
     private val respondToTransferUseCase: RespondToTransferUseCase,
     private val abortTransferUseCase: AbortTransferUseCase,
+    // 前台接收完成正文
+    observeForegroundReceivedFilesUseCase: ObserveForegroundReceivedFilesUseCase,
+    private val readReceivedCharactersUseCase: ReadReceivedCharactersUseCase,
     // 权限与生命周期
     private val hasNetworkPermissionUseCase: HasNetworkPermissionUseCase,
     private val syncUiVisibilityUseCase: SyncUiVisibilityUseCase,
@@ -86,6 +99,16 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     private val mutableSelectedSendPeer = MutableStateFlow<Peer?>(value = null)
     val selectedSendPeer = mutableSelectedSendPeer.asStateFlow()
 
+    // 前台接收完成正文与待展示记录
+    private val mutableReceivedCharacters = MutableStateFlow<ReceivedCharacters?>(value = null)
+    val receivedCharacters = mutableReceivedCharacters.asStateFlow()
+    private val pendingReceivedCharactersRecords = ArrayDeque<TransferRecord>()
+    private var isReadingReceivedCharacters = false
+
+    // 用户主动请求的文本平台操作
+    private val receivedCharactersActionChannel = Channel<ReceivedCharactersAction>(capacity = Channel.BUFFERED)
+    val receivedCharactersActions = receivedCharactersActionChannel.receiveAsFlow()
+
     // 独立错误事件
     private val mutableHomeScreenError = MutableSharedFlow<NativeSendError?>(replay = 1)
     val homeScreenError = mutableHomeScreenError.asSharedFlow()
@@ -97,6 +120,27 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     // 一次性平台事件
     private val homeScreenUiEffectChannel = Channel<HomeScreenUiEffect>(capacity = Channel.BUFFERED)
     val uiEffects = homeScreenUiEffectChannel.receiveAsFlow()
+
+    // 前台完成事件订阅，不回放后台接收历史
+    init {
+
+        viewModelScope.launch {
+
+            observeForegroundReceivedFilesUseCase()
+                .collect { receivedFileRecord ->
+
+                    if (receivedFileRecord.mimeType.startsWith(prefix = "text/", ignoreCase = true)) {
+
+                        pendingReceivedCharactersRecords.addLast(element = receivedFileRecord)
+                        showNextReceivedCharacters()
+
+                    }
+
+                }
+
+        }
+
+    }
 
     // 内容选择与准备
     /** 请求根布局打开系统文件选择器，选择结果再交回中控解析。 */
@@ -375,6 +419,196 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     override fun cancelTransfer(
         transferRecordId: String
     ) = abortTransferUseCase(transferId = transferRecordId)
+
+    // 前台接收文字与链接
+    /**
+     * 复制待审批请求中已证明完整的文字，不改变接收决定。
+     *
+     * @param incomingRequestId 当前待审批请求标识；过期或已响应请求不执行操作。
+     * @param sharedFileId 当前请求中包含完整文字的共享项标识，不使用本机文件 URI 或预览片段。
+     */
+    override fun copyIncomingCharacters(
+        incomingRequestId: String,
+        sharedFileId: String,
+    ) {
+
+        val incomingRequest = transferState.value.incoming
+            ?.takeIf { incomingRequest ->
+
+                incomingRequest.id == incomingRequestId
+
+            }
+            ?: return
+        val characters = incomingRequest.files
+            .firstOrNull { sharedFile ->
+
+                sharedFile.id == sharedFileId
+
+            }
+            ?.text
+            ?: return
+        publishReceivedCharactersAction(
+            actionType = ReceivedCharactersActionType.Copy,
+            characters = characters,
+        )
+
+    }
+
+    /**
+     * 将当前完成弹窗的完整正文交给根布局复制，保留弹窗以便继续打开或关闭。
+     *
+     * @param transferRecordId 用户当次操作的已完成接收记录标识；不匹配当前弹窗时忽略。
+     */
+    override fun copyReceivedCharacters(
+        transferRecordId: String,
+    ) {
+
+        val receivedCharacters = mutableReceivedCharacters.value
+            ?.takeIf { receivedCharacters ->
+
+                receivedCharacters.transferRecordId == transferRecordId
+
+            }
+            ?: return
+        publishReceivedCharactersAction(
+            actionType = ReceivedCharactersActionType.Copy,
+            characters = receivedCharacters.characters,
+        )
+
+    }
+
+    /**
+     * 校验当前完成文本确实为单个受支持链接，再请求系统打开，不执行接收审批。
+     *
+     * @param transferRecordId 已保存且当前展示的接收记录标识；旧弹窗回调不会打开下一条文本。
+     */
+    override fun openReceivedUri(
+        transferRecordId: String,
+    ) {
+
+        val receivedCharacters = mutableReceivedCharacters.value
+            ?.takeIf { receivedCharacters ->
+
+                receivedCharacters.transferRecordId == transferRecordId
+
+            }
+            ?: return
+        if (resolveIncomingCharactersUri(characters = receivedCharacters.characters) == null) {
+
+            reportError(
+                error = FileError(
+                    title = "无法打开链接",
+                    message = "收到的正文不是支持打开的单个链接",
+                ),
+            )
+            return
+
+        }
+        publishReceivedCharactersAction(
+            actionType = ReceivedCharactersActionType.OpenUri,
+            characters = receivedCharacters.characters,
+        )
+
+    }
+
+    /**
+     * 关闭当前完成正文，按顺序读取下一条前台收到的文本；保存的文件保持不变。
+     *
+     * @param transferRecordId 要关闭的当前接收记录标识，过期回调不会清除另一条正文。
+     */
+    override fun clearReceivedCharacters(
+        transferRecordId: String,
+    ) {
+
+        if (mutableReceivedCharacters.value?.transferRecordId != transferRecordId) return
+        mutableReceivedCharacters.value = null
+        showNextReceivedCharacters()
+
+    }
+
+    /** 按记录队列逐个读取完整正文，避免多条文本互相覆盖或同时加载所有文本文件。 */
+    private fun showNextReceivedCharacters() {
+
+        if (isReadingReceivedCharacters || mutableReceivedCharacters.value != null) return
+        isReadingReceivedCharacters = true
+        viewModelScope.launch {
+
+            try {
+
+                while (mutableReceivedCharacters.value == null && pendingReceivedCharactersRecords.isNotEmpty()) {
+
+                    val receivedFileRecord = pendingReceivedCharactersRecords.removeFirst()
+                    readReceivedCharactersUseCase(receivedFileRecord = receivedFileRecord)
+                        .onOk { characters ->
+
+                            mutableReceivedCharacters.value = ReceivedCharacters(
+                                transferRecordId = receivedFileRecord.id,
+                                fileName = receivedFileRecord.fileName,
+                                peerName = receivedFileRecord.peerName,
+                                characters = characters,
+                            )
+
+                        }
+                        .onErr { fileError ->
+
+                            mutableHomeScreenError.emit(value = fileError)
+
+                        }
+
+                }
+
+            } finally {
+
+                isReadingReceivedCharacters = false
+
+            }
+
+        }
+
+    }
+
+    /**
+     * 将用户主动触发的完整正文操作发送给根布局，复制和打开均不在 ViewModel 中调用平台 API。
+     *
+     * @param actionType 用户选择的复制或打开操作。
+     * @param characters 已证明完整的原文，不是预览片段或文件保存地址。
+     */
+    private fun publishReceivedCharactersAction(
+        actionType: ReceivedCharactersActionType,
+        characters: String,
+    ) {
+
+        viewModelScope.launch {
+
+            receivedCharactersActionChannel.send(
+                element = ReceivedCharactersAction(
+                    actionType = actionType,
+                    characters = characters,
+                ),
+            )
+
+        }
+
+    }
+
+    /**
+     * 平台完成复制后发布轻量提示；保留原文和接收决定供后续操作。
+     *
+     * @param actionType 已经成功执行的用户操作；打开链接交由目标应用展示，仅复制需要应用内提示。
+     */
+    fun reportReceivedCharactersActionCompleted(
+        actionType: ReceivedCharactersActionType,
+    ) {
+
+        if (actionType == ReceivedCharactersActionType.Copy) {
+
+            mutableHomeScreenMessage.value = "已复制完整文本"
+
+        }
+
+    }
+
+
 
     // 权限与生命周期同步
     /** 发布一次本地网络授权请求，由根布局选择系统授权弹窗或应用设置入口。 */
