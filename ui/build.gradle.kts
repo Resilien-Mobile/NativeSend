@@ -1,25 +1,38 @@
 plugins {
+
     alias(libs.plugins.android.library)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+
 }
 
 android {
+
     namespace = "com.baidaidai.nativesend.ui"
     compileSdk = 37
     defaultConfig {
+
         minSdk = 28
+
     }
     compileOptions {
+
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+
+        compose = true
+
+    }
+
 }
 
 dependencies {
+
     implementation(libs.kotlin.result)
     implementation(project(":application"))
     implementation(project(":domain"))
@@ -41,4 +54,5 @@ dependencies {
     ksp(libs.hilt.compiler)
     ksp(libs.kotlin.metadata.jvm)
     debugImplementation(libs.androidx.compose.ui.tooling)
+
 }

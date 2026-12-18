@@ -1,22 +1,31 @@
 plugins {
+
     alias(libs.plugins.android.library)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
+
 }
 
 android {
+
     namespace = "com.baidaidai.nativesend.application"
     compileSdk = 37
     defaultConfig {
+
         minSdk = 28
+
     }
     compileOptions {
+
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+
     }
+
 }
 
 dependencies {
+
     implementation(libs.kotlin.result)
     implementation(project(":domain"))
     implementation(project(":data"))
@@ -25,4 +34,5 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     ksp(libs.kotlin.metadata.jvm)
+
 }

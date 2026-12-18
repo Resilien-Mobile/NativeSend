@@ -4,7 +4,7 @@ NativeSend 中的同一个概念使用统一、稳定的术语。本规范沿用
 
 ## 参数与排版
 
-调用项目自有的 Kotlin 函数、领域构造函数和 Compose 组件时，使用具名参数。多参数声明和调用中，每个参数单独一行，并保留末尾逗号。简短的单参数声明和调用可以放在一行；有助于阅读时，将最后一个 Lambda 放在括号外。
+调用项目自有的 Kotlin 函数、领域构造函数和 Compose 组件时，使用具名参数。方法声明的参数逐项换行，并保留末尾逗号；普通方法调用不强制逐参数换行，按长度和可读性决定。有助于阅读时，将最后一个 Lambda 放在括号外。
 
 ```kotlin
 SettingSwitch(
@@ -16,7 +16,25 @@ SettingSwitch(
 )
 ```
 
-Java API 不支持具名参数。函数类型变量的调用、运算符、可变参数，以及惯用的标准库、协程和 Flow 构建函数，也可以保留位置参数；多参数调用仍需逐参数换行。不要为了排版修改协议字符串、序列化字段名或持久化的枚举值。
+Java API 不支持具名参数。函数类型变量的调用、运算符、可变参数，以及惯用的标准库、协程和 Flow 构建函数，也可以保留位置参数。不要为了排版修改协议字符串、序列化字段名或持久化的枚举值。
+
+类、方法、条件分支、循环和 Lambda 的花括号块内，首尾各留一个空行。Lambda 有显式参数时，参数和箭头保留在块头，空行放在箭头之后。链式调用每段单独一行，包括前一段以 Lambda 花括号结束的情况；不要写成 `.flatten().onErr`。普通属性访问、包路径和字符串内容不按链式调用拆分。
+
+```kotlin
+return catchingResult(
+    mapError = ::createTransferError,
+) {
+
+    prepareTransfer()
+
+}
+    .flatten()
+    .onErr { transferError ->
+
+        reportTransferError(transferError = transferError)
+
+    }
+```
 
 使用四个空格缩进、显式导入，并将独立语句分行书写。避免用分号堆叠语句，或将较长的 UI 声明挤在同一行。根目录的 `.editorconfig` 统一配置 IDE 换行和末尾逗号规则。
 
@@ -36,7 +54,21 @@ ViewModel 的状态和事件声明集中在类的前部，再排列操作方法�
 
 使用简短的中文单行注释说明分区职责，例如 `// 页面交互状态`、`// 待发送内容`、`// 设备发现与连接`、`// 传输控制`。不要为每个 `val` 添加注释、机械重复属性名或建立空分区。独立的单个属性不必专门分区。
 
-属性初始化和回调同样遵守参数规则：Kotlin 支持时使用具名参数，多参数逐项换行。
+属性初始化和回调同样遵守参数规则：Kotlin 支持时使用具名参数，声明逐参数换行，调用按可读性换行。
+
+## 文件与类型
+
+每个 Kotlin 文件最多声明一个具名类型，文件名与该类型一致。类、接口、枚举、注解类和单例对象都遵守这条约定。不要使用 `TransferModels.kt` 一类文件集中放置多个模型；例如 `SharedFile`、`TransferRecord`、`TransferState` 分别放入同名文件。
+
+不在类、接口或对象中嵌套声明其他类型。接收会话、发送会话、请求快照、文件保存目标、平台回调和异常类型按各自职责拆成顶层类型，再通过构造参数建立协作关系。平台 API 需要的匿名实现也提取为有职责名称的独立类型。`companion object` 中的常量改为语义完整的顶层常量；纯函数和相关常量可以放在同职责文件中，不必为它们创建没有行为的类。
+
+## 方法说明与职责拆分
+
+每个方法都在声明前提供中文 KDoc，包括接口方法、私有方法、覆写方法、Composable 和操作符方法。每个值参数都必须有对应的 `@param`，解释实际用途、约束及回调触发时机；非 Unit 返回值用 `@return` 说明结果和失败语义。概述同时说明必要的状态修改、资源清理等副作用，不能只写一句方法摘要。类型 KDoc 说明单一职责与协作关系，构造参数通过 `@param` 或 `@property` 说明，计算属性的 KDoc 说明派生规则。不要只把方法名翻译一遍或为所有方法复制同一段描述。
+
+方法名和参数名应在不阅读实现时也能表达领域动作。例如 `updateRecord(id, block)` 应明确为 `transformTransferRecord(transferRecordId, transformMatchingRecord)`；`mutableState` 应明确为 `mutableTransferState`。通用记录转换器留在状态持有类内部，公开调用优先使用 `markFileTransferring`、`updateTransferredBytes` 等实际领域动作。状态、会话、通知、接收请求和文件流使用各自的完整名称，避免依赖阅读函数体来猜测 `state`、`record`、`data`、`block` 或 `id` 的含义。通用基础设施中的类型参数、平台 API 约定和真正通用的 Lambda 参数可以保留惯用名称，但必须通过 KDoc 说明契约。
+
+流程入口只表达业务步骤。发送流程分别调用输入校验、目标确认、会话创建、接收协商、逐文件上传、结果更新和资源清理；每一步由具有明确名称的方法或协作类型承载。设备发现、HTTP 协议、文件读写、会话状态和运行生命周期按职责拆开，避免将所有平台细节集中到一个引擎类。UI 同样提取有实际复用价值的状态无关组件或公共方法，页面只组合内容与交互，不复制相同的权限、错误或布局逻辑。
 
 ## UI 组件
 
@@ -110,7 +142,7 @@ SettingPreferencesRepository
 
 根据实际修改的对象选择动词。`clearSelectedSendPeer()` 清空发送目标，`clearSelectedFiles()` 清空待发送文件列表，`clearMessage()` 清空提示，`clearError()` 发出清除错误的事件。`dismissDialog()` 关闭当前可见弹窗。`removeSelectedFile(id)` 只从待发送列表移除一项；删除磁盘上的文件使用 `delete` 命名。
 
-构建对象和执行操作也应区分。`createOpenFileIntent(record)` 只构造用于打开文件的 Intent，实际启动由平台处理；设备的网络注册入口使用 `registerPeer(address)`。
+构建对象和执行操作也应区分。`createReceivedFileOpenIntent(receivedFileRecord)` 只构造用于打开已接收文件的 Intent，实际启动由平台处理；设备的网络注册入口使用 `registerPeer(address)`。
 
 方法名应体现实际职责。中控的 `resolveSharedUris(sharedUris: List<String>)` 负责解析共享 URI 并准备待发送文件。`addCharacters(characters: String)` 负责将整段文字加入待发送内容，复数表示文字内容，不表示处理单个 `Char`。
 
