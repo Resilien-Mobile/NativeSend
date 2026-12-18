@@ -86,7 +86,7 @@ service/         显式开启的 connectedDevice 前台接收服务
 
 模块职责与依赖方向对齐本地 RootLessStore，使用 `src/main/kotlin`、领域分包、Repository/Gateway 接口、`Provide*Module` Hilt 绑定及独立 UseCase。参考项目的 `illusioncube` 属于其插件业务，NativeSend 不建立空壳对应模块。完整映射与依赖图见 [架构说明](docs/architecture.md)，参数排版、命名与组件约定见 [代码风格](docs/code-style.md)。
 
-Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调用逐参数换行；IDE 规则由根目录 `.editorconfig` 配置。UI 仅保留 `HomeScreen` 和设置页面。`HomeScreenNecessaryComponents` 与设置页的 `NecessaryComponents` 集中提供对应功能组件，通用设置控件位于 `ui.components.common.settings`。
+Kotlin 自有 API 与 Compose 调用使用具名参数。方法声明的参数逐项换行，调用时按长度和可读性决定是否换行。IDE 规则由根目录 `.editorconfig` 配置。UI 仅保留 `HomeScreen` 和设置页面。`HomeScreenNecessaryComponents` 与设置页的 `NecessaryComponents` 集中提供对应功能组件，通用设置控件位于 `ui.components.common.settings`。
 
 设置行使用 Material 3 `ListItem` 的标题、说明、图标和尾部控件槽。每个分组按实际项目列表复用 RootLessStore 的 `getExpressiveListItemShape(index, list)`，单项为 16dp 圆角，首末项外侧为 16dp、内侧为 4dp，中间项为 4dp，项间留白 2dp。通用间距复用 `VerticalSpacer` 与 `HorizontalSpacer`；开关项由整行处理一次切换，尾部 `Switch` 不重复绑定事件。
 
@@ -94,13 +94,15 @@ Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调�
 
 分享内容使用普通卡片，文件、照片和文字三个入口在同一行排列。
 
-UI 按页面划分状态、动作和平台事件。`NativeSendHomeScreenViewModel` 管理待发送文件/文字、设备发现和收发操作；`homeScreenUiState` 只保留刷新、网络权限及弹窗显示等布尔标志，`selectedFiles`、`selectedSendPeer`、`transferState` 和消息分别暴露独立流。`NativeSendSettingScreenViewModel` 负责原子同步偏好；`settingScreenUiState` 只保留弹窗显示标志，`settingScreenPreferences` 直接通过 `stateIn` 暴露，前台服务状态直接复用原有 StateFlow。两者分别提供 `HomeScreenActions` / `SettingScreenActions` 和各自的 `uiEffects`，互不持有对方。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
+UI 按页面划分状态、动作和平台事件。`NativeSendHomeScreenViewModel` 管理待发送文件/文字、设备发现和收发操作；`homeScreenUiState` 只保留刷新、网络权限及弹窗显示等布尔标志，`selectedFiles`、`selectedSendPeer`、`transferState` 和消息分别暴露独立流。`NativeSendSettingScreenViewModel` 负责原子同步偏好；`settingScreenUiState` 只保留弹窗显示标志，`settingScreenPreferences` 直接通过 `stateIn` 暴露，前台服务状态直接复用原有 StateFlow。两者分别提供 `HomeScreenActions` / `SettingScreenActions` 和各自的 `uiEffects`，互不持有对方。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。
 
-错误处理沿用 RootLessStore：`FileError`、`TransferError`、`SettingError` 和 `RuntimeError` 实现领域 `NativeSendError` 接口，VM 通过 `homeScreenError` / `settingScreenError` 的独立 SharedFlow 发出错误，不进入 UiState。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集，更新本地 `currentError`，跨页面统一展示 `ExpressiveDialog`。错误弹窗只能点击“知道了”确认，由对应 VM 发出 `null` 关闭，外部点击和返回键不会关闭。发送和注册失败仅通过 Result 发出一次；监听启动及前台服务错误经运行时事件转发。错误确认后处理跨页接收请求，其余弹窗仅在所属页面显示；普通连接成功提示仍使用 Snackbar。
+HTTP 层使用 Ktor `3.6.3`：客户端采用 Android 引擎，接收端采用 Netty HTTPS，文件保持流式读写，HTTP 分块由 Ktor 解码。UDP 组播发现保留原生套接字，证书生成继续使用 Bouncy Castle。依赖及许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
-文件准备、发送、设备注册、偏好写入和前台服务启停使用与 RootLessStore 一致的 `com.michael-bull.kotlin-result:kotlin-result:2.3.1`，公开操作返回 `Result<Value, Error>`。预期校验失败直接返回 `Err`，VM 使用 `onOk` / `onErr`，不再包裹 `try/catch`。异常式平台 API 在边界通过 `catchingResult` 适配；协程取消和不可恢复错误继续抛出。设置在同一互斥区内读取原值、执行返回 Result 的变换，仅 `Ok` 时落盘。批次选择保留可读取的文件，全部失败时返回 `Err`；发送失败由网络层真实返回结果。
+错误处理沿用 RootLessStore：`FileError`、`TransferError`、`SettingError`、`NotificationError` 和 `RuntimeError` 实现领域 `NativeSendError` 接口，VM 通过 `homeScreenError` / `settingScreenError` 的独立 SharedFlow 发出错误，不进入 UiState。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集，更新本地 `currentError`，跨页面统一展示 `ExpressiveDialog`。错误弹窗只能点击“知道了”确认，由对应 VM 发出 `null` 关闭，外部点击和返回键不会关闭。发送和注册失败仅通过 Result 发出一次；监听启动及前台服务错误经运行时事件转发。错误确认后处理跨页接收请求，其余弹窗仅在所属页面显示；普通连接成功提示仍使用 Snackbar。
 
-HTTPS 客户端使用本机持久化证书参与客户端认证，并兼容 LocalSend 的客户端证书 issuer 提示，避免 Android 默认 KeyManager 因提示不匹配而发送空证书。对端 SHA-256 证书指纹校验保持不变。
+文件准备、发送、设备注册、偏好写入和前台服务启停使用与 RootLessStore 一致的 `com.michael-bull.kotlin-result:kotlin-result:2.3.1`，公开操作返回 `Result<Value, Error>`。预期校验失败直接返回 `Err`，VM 使用 `onOk` / `onErr`，不再包裹 `try/catch`。异常式平台 API 在边界通过 `catchingResult` 将捕获的 `Throwable` 转换为领域错误并保留 `cause`，不设置取消或 Java `Error` 的重抛特例。设置在同一互斥区内读取原值、执行返回 Result 的变换，仅 `Ok` 时落盘。批次选择保留可读取的文件和领域错误，全部失败时返回 `Err`；发送失败由网络层真实返回结果。取消操作通过会话的协程 Job 和接收流终止传输。
+
+HTTPS 客户端通过 Ktor Android 引擎复用本机持久化证书及 JCA KeyManager，兼容 LocalSend 的客户端证书 issuer 提示，避免因提示不匹配而发送空证书。对端 SHA-256 证书指纹校验保持不变，接收端继续提供 TLS 1.2 / 1.3。
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并将分享 Intent 交给 Activity 作用域的中控 VM。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendHomeScreenViewModel>()` 和 `viewModel<NativeSendSettingScreenViewModel>()` 获取两个 Activity 作用域的 VM，集中承载 Navigation3、悬浮底部导航和 Material 3 `Scaffold`，页面使用普通单栏布局。底栏移植自 SuKisu Nova 的常规 Material 实现，封装为无状态的 `FloatingNavigationBar` / `FloatingNavigationBarItem`，继续使用现有 Material 3 依赖。选中项展开图标与文字，未选中项仅显示图标；安全区和留白位于胶囊背景之外。Layout 将 Scaffold 的 `contentPadding` 传给各 Screen，由 `ScreenContent` 管理页面内边距：顶部和左右安全区约束滚动视口，底部栏高度与原有留白加入可滚动内容，使内容能经过胶囊背后，末项仍可完整滚到栏上方；Snackbar 继续由 Scaffold 避开底栏。来源和许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理：文件与媒体选择回到中控 VM，目录选择、服务与通知授权回到设置 VM；授权流程标记通过 `rememberSaveable` 保留。状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 

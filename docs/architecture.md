@@ -21,6 +21,7 @@ Production project dependencies follow this direction:
 ```mermaid
 flowchart TD
     app --> application
+    app --> core
     app --> ui
     app --> service
     app --> domain
@@ -45,7 +46,7 @@ Every module uses `src/main/kotlin`. Feature code follows the reference package 
 ```text
 app/             NativeSendApplication, MainActivity
 core/di/         shared coroutine scope and dispatcher bindings
-core/result/     cancellation-safe adapter for exception-based platform APIs
+core/result/     domain Result adapter for exception-based platform APIs
 domain/
   peer/model/
   setting/model/, repository/
@@ -69,6 +70,24 @@ service/receiver/ TransferService
 
 The domain keeps file references as URI strings. Android `Context`, `ContentResolver`, `Uri`, notification objects and socket implementations stay in platform modules. Default device-model naming is supplied by data; constructing domain settings needs no Android runtime.
 
+Each named type lives in its own file, including protocol messages, transfer sessions, domain models and UI dialog enums. Types are not nested inside other types. Every method has Chinese KDoc describing its responsibility and relevant side effects.
+
+The network layer separates these responsibilities:
+
+| Component | Responsibility |
+| --- | --- |
+| `NetworkEngine` | Compose the network components, synchronize settings and control overall startup/shutdown |
+| `LocalSendPeerDiscovery` | Multicast discovery, periodic announcements and network-change recovery |
+| `LocalSendProtocolCodec` / `LocalSendRequestRouter` | Encode protocol metadata and route incoming requests |
+| `LocalSendHttpTransport` | Manage fingerprint-specific HTTP clients and bounded response parsing |
+| `LocalSendTransferSender` | Coordinate validation, preparation, accepted-file uploads and sending-session cleanup |
+| `LocalSendFileUploadContent` | Stream one outgoing file and publish byte progress |
+| `LocalSendTransferReceiver` | Approve incoming requests and enforce session, source-IP and token constraints |
+| `LocalSendIncomingFileWriter` / `ReceiveStorage` | Check content length/checksum and commit or roll back received files |
+| `LocalSendTransferStateStore` | Atomically update transfer records and publish completion/error events |
+
+The sender entry point reads as a sequence of named operations. It delegates byte copying, HTTP resource ownership and state publication rather than embedding those details in one method. Shared UI behavior similarly lives in the permission helpers and screen-error publisher, while each ViewModel retains its own error flow.
+
 `HomeScreenActions`, `HomeScreenUiState`, `HomeScreenUiEffect` and their settings equivalents are feature-specific presentation contracts in `ui.uistate`. Presentation parameters use the complete feature names and `appSettings`. Both ViewModels expose their own screen state and `uiEffects` and receive use cases through their constructors. They do not retrieve an application container or instantiate repositories and network engines.
 
 The Material 3 dependency explicitly uses version `1.5.0` for the public Expressive `LargeFlexibleTopAppBar` API.
@@ -87,11 +106,17 @@ Sending and registration report their failures only through Result. Listener sta
 
 Fallible operation contracts use `com.github.michaelbull.result.Result<Value, Error>` from `com.michael-bull.kotlin-result:kotlin-result:2.3.1`, matching the reference project. File, transfer, settings, notification and runtime errors have separate domain types. Pure validation returns `Err` without throwing; ViewModels consume `onOk` / `onErr`. `core.result.catchingResult` adapts exception-based platform boundaries using the library's `runCatching` and `mapError`, mapping every caught Throwable to a domain error without cancellation or Java Error rethrow exceptions. Suspend operation boundaries include their dispatcher switches or mutex waits. DataStore performs its read, typed transform and successful write under the same mutex; a transform `Err` skips the write. Partial file selection retains valid assets and typed FileError values; network start/send and receive-storage creation return actual failure results rather than returning successful Unit after recording an error. Observable flows and pure control operations are not wrapped in empty Result containers. Resource cleanup and wire-protocol exception handling remain at their platform boundaries.
 
-The HTTPS client loads its persistent local identity before building a client. Its X509 key-manager adapter ignores peer issuer hints only when choosing a client certificate, preserving key-type selection and delegating server alias, certificate-chain and private-key access. This accommodates LocalSend's self-signed client identities without weakening peer SHA-256 fingerprint verification. See the upstream [LocalSend verifier](https://github.com/localsend/localsend/blob/main/packages/core/src/http/server/common/client_cert_verifier.rs) and [Conscrypt alias selection](https://github.com/google/conscrypt/blob/master/common/src/main/java/org/conscrypt/KeyManagerImpl.java).
+HTTP transport uses Ktor `3.6.3`. `KtorLocalSendClient` configures the Android client engine; `KtorLocalSendServer` hosts the protocol with the Netty engine and an HTTPS connector. `NetworkEngine` owns discovery, sessions, protocol validation and transfer state, while these adapters own HTTP resources. Request and response bodies remain streamed; Ktor decodes HTTP chunk framing, so there is no separate chunk parser or callback-to-coroutine bridge. UDP multicast discovery continues to use Android's network and socket APIs.
+
+The HTTPS client loads its persistent local identity before building a client. The Android engine's `sslManager` supplies the configured JCA SSLContext. Its X509 key-manager adapter ignores peer issuer hints only when choosing a client certificate, preserving key-type selection and delegating server alias, certificate-chain and private-key access. This accommodates LocalSend's self-signed client identities without weakening peer SHA-256 fingerprint verification. The Android engine retains this behavior because CIO's client-certificate selection filters issuer hints itself. See [Ktor SSL configuration](https://ktor.io/docs/client-ssl.html), the [CIO certificate-selection implementation](https://github.com/ktorio/ktor/blob/3.6.3/ktor-network/ktor-network-tls/jvm/src/io/ktor/network/tls/TLSClientHandshake.kt), the upstream [LocalSend verifier](https://github.com/localsend/localsend/blob/main/packages/core/src/http/server/common/client_cert_verifier.rs) and [Conscrypt alias selection](https://github.com/google/conscrypt/blob/master/common/src/main/java/org/conscrypt/KeyManagerImpl.java).
+
+The Netty HTTPS connector uses the same persisted KeyStore and enables TLS 1.2 / 1.3. Each password accessor supplies a fresh array, since the connector clears its private-key password after use. Server and client adapters report failures as `TransferError` through their Result contracts or the existing background-error stream.
+
+Android packaging excludes the unused desktop QUIC native artifacts and JAR indexes, and merges Netty version metadata. The data module supplies Java-only tcnative API types and [consumer rules](../data/consumer-rules.pro) for Netty's generic handler reflection, runtime annotations and named leak-detector methods. Optional desktop-only API references are listed individually; the application's full R8 optimization remains enabled.
 
 Device-certificate generation uses Bouncy Castle's ASN.1/X.509 builders with the system's default JCA providers for RSA signing and certificate parsing. It does not instantiate or explicitly select the BC provider, whose algorithm registration relies on dynamically loaded classes. The existing RSA-2048 identity, SHA256withRSA signature algorithm and PKCS12 file remain compatible. This follows [Android's provider-selection guidance](https://developer.android.com/privacy-and-security/cryptography#specify-a-provider-only-with-the-android-keystore-system).
 
-OkHttp requests bridge `enqueue` through `suspendCancellableCoroutine`; cancellation calls `Call.cancel()`, and response parsing and closing finish inside the callback before the caller resumes. User-requested transfer cancellation completes without an error warning; coroutine cancellation cleans up and propagates. Remote-session cancellation runs as best-effort cleanup in the application scope when a session ID is available.
+Each outgoing session tracks its request Jobs. Cancellation cancels those Jobs and closes active receive streams; stopping the engine also closes its cached HTTP clients and HTTPS listener. Response parsing stays within the Ktor request scope. Caught failures are converted to domain Result errors, preserving the existing ViewModel-to-layout error flow. Remote-session cancellation runs as cleanup in the application scope when a session ID is available.
 
 The stateless `FloatingNavigationBar` and `FloatingNavigationBarItem` adapt SukiSU Nova's ordinary Material bottom bar using the existing Compose/Material 3 dependencies. A rounded, elevated surface contains animated items: the selected item shows an icon and label, while other items show only their icon. Selection uses tab semantics and a selectable group. Safe drawing insets and outer spacing stay outside the capsule. The layout leaves `NavDisplay` full-size and passes `Scaffold` content padding to each screen. Each screen delegates padding to `ScreenContent`: top and horizontal insets constrain the scroll viewport, while bottom-bar height and the original bottom spacing are applied inside the scrolling content. Content can pass behind the capsule, and its last item can still scroll fully above the bar. Insets are consumed at the screen container, while Scaffold continues to place Snackbar above the bar. The upstream source and GPLv3 license are recorded in [third-party notices](../THIRD_PARTY_NOTICES.md).
 
@@ -123,7 +148,7 @@ The runtime exposes in-flight transfer progress while Preferences DataStore pers
 
 Android gateways do not import app classes. A receive-completion notification uses a `PendingIntent` with the saved file's URI to open it directly, granting the receiving application read access where needed.
 
-`NotificationGatewayImpl.createOpenFileIntent(record)` constructs the file-opening Intent; the system launches it from the notification's `PendingIntent`.
+`NotificationGatewayImpl.createReceivedFileOpenIntent(record)` constructs the file-opening Intent. The system launches it from the notification's `PendingIntent`.
 
 ## Compatibility boundaries
 
