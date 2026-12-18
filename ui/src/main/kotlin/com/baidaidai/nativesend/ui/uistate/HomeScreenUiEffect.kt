@@ -1,7 +1,10 @@
 package com.baidaidai.nativesend.ui.uistate
 
-sealed interface HomeScreenUiEffect {
-    data object PickFiles : HomeScreenUiEffect
-    data object PickMedia : HomeScreenUiEffect
-    data object RequestNetworkPermission : HomeScreenUiEffect
+/** 中控发给根布局的一次性系统选择器与权限请求。 */
+enum class HomeScreenUiEffect {
+
+    PickFiles,
+    PickMedia,
+    RequestNetworkPermission,
+
 }

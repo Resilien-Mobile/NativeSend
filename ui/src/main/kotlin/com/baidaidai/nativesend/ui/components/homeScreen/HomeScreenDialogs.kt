@@ -25,34 +25,60 @@ import com.baidaidai.nativesend.ui.components.common.TextInputDialog
 import com.baidaidai.nativesend.ui.components.common.formatBytes
 import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
 
+/**
+ * 按中控交互标记显示发送确认、文字输入或手动连接；领域错误由根布局统一展示。
+ *
+ * @param nativeSendHomeScreenViewModel 提供互斥输入弹窗标记、已选项目和目标设备，并处理确认、发送与清理动作。
+ */
 @Composable
 fun HomeScreenDialogs(
     nativeSendHomeScreenViewModel: NativeSendHomeScreenViewModel,
 ) {
+
     // 页面交互与发送数据
     val homeScreenUiState =
-        nativeSendHomeScreenViewModel.homeScreenUiState.collectAsStateWithLifecycle().value
+        nativeSendHomeScreenViewModel.homeScreenUiState
+            .collectAsStateWithLifecycle()
+            .value
     val selectedFiles =
-        nativeSendHomeScreenViewModel.selectedFiles.collectAsStateWithLifecycle().value
+        nativeSendHomeScreenViewModel.selectedFiles
+            .collectAsStateWithLifecycle()
+            .value
     val selectedSendPeer =
-        nativeSendHomeScreenViewModel.selectedSendPeer.collectAsStateWithLifecycle().value
+        nativeSendHomeScreenViewModel.selectedSendPeer
+            .collectAsStateWithLifecycle()
+            .value
 
     // 发送确认输入
-    var sendPin by rememberSaveable(selectedSendPeer?.id) { mutableStateOf(value = "") }
+    var sendPin by rememberSaveable(selectedSendPeer?.id) {
+
+        mutableStateOf(value = "")
+
+    }
 
     when {
+
         selectedSendPeer != null -> {
+
             AlertDialog(
                 onDismissRequest = nativeSendHomeScreenViewModel::clearSelectedSendPeer,
                 icon = {
+
                     Icon(
                         painter = painterResource(id = R.drawable.material_symbols_send),
                         contentDescription = null,
                     )
+
                 },
-                title = { Text(text = "发送到 ${selectedSendPeer.alias}") },
+                title = {
+
+                    Text(text = "发送到 ${selectedSendPeer.alias}")
+
+                },
                 text = {
+
                     Column(verticalArrangement = Arrangement.spacedBy(space = 16.dp)) {
+
                         Text(
                             text = "${selectedFiles.size} 个项目 · ${formatBytes(
                                 bytes = selectedFiles.sumOf { sharedFile -> sharedFile.size },
@@ -64,73 +90,118 @@ fun HomeScreenDialogs(
                             fontFamily = FontFamily.Monospace,
                         )
                         if (selectedSendPeer.protocol == "http") {
+
                             Text(
                                 text = "此设备使用 HTTP，传输内容不会加密。",
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                             )
+
                         }
                         OutlinedTextField(
                             value = sendPin,
                             onValueChange = { value ->
-                                sendPin = value.filter(predicate = Char::isDigit).take(n = 12)
+
+                                sendPin = value
+                                    .filter(predicate = Char::isDigit)
+                                    .take(n = 12)
+
                             },
-                            label = { Text(text = "接收端 PIN（可选）") },
-                            supportingText = { Text(text = "仅在对方启用 PIN 验证时填写") },
+                            label = {
+
+                                Text(text = "接收端 PIN（可选）")
+
+                            },
+                            supportingText = {
+
+                                Text(text = "仅在对方启用 PIN 验证时填写")
+
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             singleLine = true,
                         )
+
                     }
+
                 },
                 confirmButton = {
+
                     Button(
                         onClick = {
-                            nativeSendHomeScreenViewModel.send(
+
+                            nativeSendHomeScreenViewModel.sendSelectedFiles(
                                 peer = selectedSendPeer,
-                                pin = sendPin.ifBlank { null },
+                                pin = sendPin.ifBlank {
+
+                                    null
+
+                                },
                             )
+
                         },
                         enabled = selectedFiles.isNotEmpty(),
                     ) {
+
                         Text(text = "开始发送")
+
                     }
+
                 },
                 dismissButton = {
+
                     TextButton(onClick = nativeSendHomeScreenViewModel::clearSelectedSendPeer) {
+
                         Text(text = "取消")
+
                     }
+
                 },
             )
+
         }
 
         homeScreenUiState.isTextDialogVisible -> {
+
             TextInputDialog(
-                title = "发送文字",
-                label = "文字或链接",
-                confirm = "添加",
-                multiline = true,
+                dialogTitle = "发送文字",
+                inputLabel = "文字或链接",
+                confirmButtonText = "添加",
+                isMultilineInput = true,
                 onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
                 onConfirm = { text ->
+
                     nativeSendHomeScreenViewModel.addCharacters(characters = text)
                     nativeSendHomeScreenViewModel.dismissDialog()
+
                 },
             )
+
         }
 
         homeScreenUiState.isConnectDialogVisible -> {
+
             TextInputDialog(
-                title = "手动连接",
-                label = "IP 地址或 IP:端口",
-                confirm = "连接",
-                helper = "例如 192.168.1.10:53317。设备需在同一局域网。",
+                dialogTitle = "手动连接",
+                inputLabel = "IP 地址或 IP:端口",
+                confirmButtonText = "连接",
+                supportingText = "例如 192.168.1.10:53317。设备需在同一局域网。",
                 onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
                 onConfirm = { address ->
-                    nativeSendHomeScreenViewModel.connect(address = address)
+
+                    nativeSendHomeScreenViewModel.connectPeerByAddress(peerAddress = address)
                     nativeSendHomeScreenViewModel.dismissDialog()
+
                 },
             )
+
         }
 
-        else -> Unit
+        else -> {
+
+            Unit
+
+        }
+
     }
+
 }

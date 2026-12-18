@@ -7,11 +7,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 
+/**
+ * 按调用方尺寸绘制 NativeSend 品牌标记，图标着色跟随当前主题。
+ *
+ * @param modifier 控制品牌画布尺寸和位置的修饰符；绘制按实际宽高等比例取点，调用方需提供有效尺寸。
+ */
 @Composable
-fun BrandMark(modifier: Modifier) {
+fun BrandMark(
+    modifier: Modifier
+) {
+
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     Canvas(modifier = modifier) {
+
         drawRoundRect(
             color = primary,
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(x = size.width * .29f),
@@ -85,5 +94,7 @@ fun BrandMark(modifier: Modifier) {
             strokeWidth = stroke.width,
             cap = stroke.cap,
         )
+
     }
+
 }

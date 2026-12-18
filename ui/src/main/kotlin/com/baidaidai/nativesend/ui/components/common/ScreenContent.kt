@@ -16,12 +16,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 
-/** Each Navigation3 destination owns an independent, saveable scroll position. */
+/**
+ * 为每个目的地保留独立滚动位置，并将底栏避让放入内容末尾，使内容可滚过悬浮导航背部。
+ *
+ * @param contentPadding 根布局计算的避让；顶部和水平值限制容器，底部值加入滚动内容末尾以避让悬浮导航。
+ * @param content 在独立滚动 ColumnScope 内组合的页面内容，项目之间使用统一的竖向间距。
+ */
 @Composable
 fun ScreenContent(
     contentPadding: PaddingValues,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+
     // 页面滚动与布局方向
     val scrollState = rememberScrollState()
     val layoutDirection = LocalLayoutDirection.current
@@ -45,4 +51,5 @@ fun ScreenContent(
         verticalArrangement = Arrangement.spacedBy(space = 24.dp),
         content = content,
     )
+
 }
