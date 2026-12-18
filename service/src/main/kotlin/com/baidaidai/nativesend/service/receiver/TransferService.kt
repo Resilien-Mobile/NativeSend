@@ -33,19 +33,19 @@ import kotlinx.coroutines.launch
 /** Android service entry point; listener ownership and persistent policy stay in application. */
 @AndroidEntryPoint
 class TransferService : Service() {
-    @Inject lateinit var observeTransferState: ObserveTransferStateUseCase
+    @Inject lateinit var observeTransferStateUseCase: ObserveTransferStateUseCase
 
-    @Inject lateinit var syncForegroundServiceState: SyncForegroundServiceStateUseCase
+    @Inject lateinit var syncForegroundServiceStateUseCase: SyncForegroundServiceStateUseCase
 
-    @Inject lateinit var syncNetworkPermission: SyncNetworkPermissionUseCase
+    @Inject lateinit var syncNetworkPermissionUseCase: SyncNetworkPermissionUseCase
 
-    @Inject lateinit var getSettings: GetSettingsUseCase
+    @Inject lateinit var getSettingsUseCase: GetSettingsUseCase
 
-    @Inject lateinit var setForegroundServiceEnabled: SetForegroundServiceEnabledUseCase
+    @Inject lateinit var setForegroundServiceEnabledUseCase: SetForegroundServiceEnabledUseCase
 
-    @Inject lateinit var hasNetworkPermission: HasNetworkPermissionUseCase
+    @Inject lateinit var hasNetworkPermissionUseCase: HasNetworkPermissionUseCase
 
-    @Inject lateinit var reportForegroundServiceFailure: ReportForegroundServiceFailureUseCase
+    @Inject lateinit var reportForegroundServiceFailureUseCase: ReportForegroundServiceFailureUseCase
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var starter: Job? = null
     private var isStopping = false
@@ -69,17 +69,17 @@ class TransferService : Service() {
                 createNotification(message = "接收服务正在启动 · 收到文件后自动保存"),
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
             )
-            syncForegroundServiceState(isRunning = true)
+            syncForegroundServiceStateUseCase(isRunning = true)
         } catch (error: Exception) {
             isStopping = true
-            reportForegroundServiceFailure(error = error)
+            reportForegroundServiceFailureUseCase(error = error)
             stopSelf()
             return
         }
         serviceScope.launch {
             var lastText: String? = null
             var lastPostedAt = 0L
-            observeTransferState().collect { state ->
+            observeTransferStateUseCase().collect { state ->
                 val active =
                     state.transfers.filter {
                         it.status == TransferStatus.Transferring
@@ -117,8 +117,8 @@ class TransferService : Service() {
             starter?.cancel()
             starter =
                 serviceScope.launch {
-                    setForegroundServiceEnabled(isEnabled = false).onErr { settingError ->
-                        reportForegroundServiceFailure(
+                    setForegroundServiceEnabledUseCase(isEnabled = false).onErr { settingError ->
+                        reportForegroundServiceFailureUseCase(
                             error = settingError.cause ?: IllegalStateException(settingError.message),
                         )
                     }
@@ -130,11 +130,11 @@ class TransferService : Service() {
         if (starter?.isActive != true) {
             starter =
                 serviceScope.launch {
-                    val settings = getSettings()
-                    if (!settings.isForegroundServiceEnabled || !hasNetworkPermission()) {
+                    val settings = getSettingsUseCase()
+                    if (!settings.isForegroundServiceEnabled || !hasNetworkPermissionUseCase()) {
                         stopSelf()
                     } else {
-                        syncNetworkPermission(isGranted = true)
+                        syncNetworkPermissionUseCase(isGranted = true)
                     }
                 }
         }
@@ -191,7 +191,7 @@ class TransferService : Service() {
             this,
             ServiceCompat.STOP_FOREGROUND_REMOVE,
         )
-        syncForegroundServiceState(isRunning = false)
+        syncForegroundServiceStateUseCase(isRunning = false)
         super.onDestroy()
     }
 

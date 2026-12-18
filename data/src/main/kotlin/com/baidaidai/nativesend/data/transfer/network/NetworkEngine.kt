@@ -78,7 +78,7 @@ import org.json.JSONObject
 /** Native implementation of the LocalSend v2 upload protocol. No cloud or external service is used. */
 class NetworkEngine(
     private val context: Context,
-    private val scope: CoroutineScope,
+    private val applicationScope: CoroutineScope,
 ) {
     private val mutableState = MutableStateFlow(TransferState())
     val state: StateFlow<TransferState> = mutableState.asStateFlow()
@@ -98,7 +98,7 @@ class NetworkEngine(
     private val sessions = ConcurrentHashMap<String, ReceiveSession>()
     private val outgoing = ConcurrentHashMap<String, OutgoingSession>()
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
-    private val storage = ReceiveStorage(context = context)
+    private val receiveStorage = ReceiveStorage(context = context)
 
     private class ReceiveSession(
         val id: String,
@@ -253,7 +253,7 @@ class NetworkEngine(
             }
         }
         if (old.port != settings.port && server != null) {
-            scope.launch(Dispatchers.IO) {
+            applicationScope.launch(Dispatchers.IO) {
                 stop()
                 start(settings = settings)
             }
@@ -263,7 +263,7 @@ class NetworkEngine(
     }
 
     fun refresh() {
-        scope.launch(Dispatchers.IO) {
+        applicationScope.launch(Dispatchers.IO) {
             mutableState.update {
                 it.copy(
                     localIp = localAddress(),
@@ -280,7 +280,7 @@ class NetworkEngine(
     }
 
     private fun monitorNetwork() {
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val callback =
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = reconnectDiscovery()
@@ -295,13 +295,13 @@ class NetworkEngine(
         catchingResult(
             mapError = { error -> error },
         ) {
-            manager.registerDefaultNetworkCallback(callback)
+            connectivityManager.registerDefaultNetworkCallback(callback)
             networkCallback = callback
         }
     }
 
     private fun reconnectDiscovery() {
-        scope.launch(Dispatchers.IO) {
+        applicationScope.launch(Dispatchers.IO) {
             delay(400)
             synchronized(lifecycleLock) {
                 if (server == null) return@synchronized
@@ -353,7 +353,7 @@ class NetworkEngine(
             }
             multicast = socket
             discoveryJob =
-                scope.launch(Dispatchers.IO) {
+                applicationScope.launch(Dispatchers.IO) {
                     val buffer = ByteArray(65_507)
                     while (isActive && !socket.isClosed) {
                         try {
@@ -390,7 +390,7 @@ class NetworkEngine(
                                     false,
                                 )
                             ) {
-                                scope.launch(Dispatchers.IO) {
+                                applicationScope.launch(Dispatchers.IO) {
                                     catchingResult(
                                         mapError = { error -> error },
                                     ) {
@@ -416,7 +416,7 @@ class NetworkEngine(
             multicastLock = null
         }
         maintenanceJob =
-            scope.launch(Dispatchers.IO) {
+            applicationScope.launch(Dispatchers.IO) {
                 while (isActive) {
                     delay(30_000)
                     val now = System.currentTimeMillis()
@@ -469,7 +469,7 @@ class NetworkEngine(
         }
     }
 
-    suspend fun addPeer(address: String) =
+    suspend fun registerPeer(address: String) =
         withContext(Dispatchers.IO) {
             try {
                 val input = address.trim()
@@ -838,7 +838,7 @@ class NetworkEngine(
         }
         batch?.let {
             it.calls.forEach { call -> call.cancel() }
-            scope.launch(Dispatchers.IO) { cancelRemote(batch = it) }
+            applicationScope.launch(Dispatchers.IO) { cancelRemote(batch = it) }
         }
     }
 
@@ -935,7 +935,7 @@ class NetworkEngine(
         outgoing[id]?.let { batch ->
             batch.cancelled.set(true)
             batch.calls.forEach { it.cancel() }
-            scope.launch(Dispatchers.IO) { cancelRemote(batch = batch) }
+            applicationScope.launch(Dispatchers.IO) { cancelRemote(batch = batch) }
         }
         sessions[id]?.let { cancelReceive(session = it) }
     }
@@ -1436,7 +1436,7 @@ class NetworkEngine(
                         http.inputStream
                     }
                 val target =
-                    storage.create(
+                    receiveStorage.create(
                         name = file.name,
                         mime = file.mimeType,
                         treeUri = settings.saveTreeUri,
@@ -1661,10 +1661,10 @@ class NetworkEngine(
     }
 
     private fun localAddress(): String {
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val active =
-            manager
-                ?.getLinkProperties(manager.activeNetwork)
+            connectivityManager
+                ?.getLinkProperties(connectivityManager.activeNetwork)
                 ?.linkAddresses
                 ?.map { it.address }
                 ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }

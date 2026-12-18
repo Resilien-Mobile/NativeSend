@@ -31,10 +31,10 @@ import javax.inject.Singleton
 class NotificationGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : NotificationGateway {
-    private val manager = context.getSystemService(NotificationManager::class.java)
+    private val notificationManager = context.getSystemService(NotificationManager::class.java)
 
     init {
-        manager.createNotificationChannel(
+        notificationManager.createNotificationChannel(
             NotificationChannel(
                 RECEIVE_CHANNEL_ID,
                 "收到文件",
@@ -65,10 +65,10 @@ class NotificationGatewayImpl @Inject constructor(
             return false
         }
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-        val channel = manager.getNotificationChannel(RECEIVE_CHANNEL_ID) ?: return false
+        val channel = notificationManager.getNotificationChannel(RECEIVE_CHANNEL_ID) ?: return false
         if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
         val groupId = channel.group
-        if (groupId != null && manager.getNotificationChannelGroup(groupId)?.isBlocked == true) return false
+        if (groupId != null && notificationManager.getNotificationChannelGroup(groupId)?.isBlocked == true) return false
         return true
     }
 
@@ -84,7 +84,7 @@ class NotificationGatewayImpl @Inject constructor(
                 PendingIntent.getActivity(
                     context,
                     0,
-                    openIntent(record = record),
+                    createOpenFileIntent(record = record),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             val notification =
@@ -100,7 +100,7 @@ class NotificationGatewayImpl @Inject constructor(
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setAutoCancel(true)
                     .build()
-            manager.notify(
+            notificationManager.notify(
                 record.id,
                 NOTIFICATION_ID,
                 notification,
@@ -115,8 +115,8 @@ class NotificationGatewayImpl @Inject constructor(
         }
     }
 
-    /** Opens the committed file directly, including after the app process has exited. */
-    internal fun openIntent(record: TransferRecord): Intent {
+    /** 创建用于打开已保存文件的 Intent，应用进程退出后仍可使用。 */
+    internal fun createOpenFileIntent(record: TransferRecord): Intent {
         val uri = Uri.parse(requireNotNull(value = record.uri))
         val viewIntent =
             Intent(Intent.ACTION_VIEW).apply {

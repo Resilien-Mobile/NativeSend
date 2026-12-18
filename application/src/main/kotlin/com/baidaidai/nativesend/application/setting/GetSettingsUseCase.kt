@@ -5,7 +5,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.first
 
 class GetSettingsUseCase @Inject constructor(
-    private val repository: SettingPreferencesRepository,
+    private val settingPreferencesRepository: SettingPreferencesRepository,
 ) {
-    suspend operator fun invoke() = repository.observeSettings().first()
+    suspend operator fun invoke() = settingPreferencesRepository.observeSettings().first()
 }

@@ -30,6 +30,6 @@ object ProvideCoroutineModule {
     @Singleton
     @ApplicationScope
     fun provideApplicationScope(
-        @IoDispatcher dispatcher: CoroutineDispatcher,
-    ): CoroutineScope = CoroutineScope(context = SupervisorJob() + dispatcher)
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    ): CoroutineScope = CoroutineScope(context = SupervisorJob() + ioDispatcher)
 }

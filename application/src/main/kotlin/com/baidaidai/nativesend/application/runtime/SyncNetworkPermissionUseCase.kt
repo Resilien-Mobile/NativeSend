@@ -3,7 +3,7 @@ package com.baidaidai.nativesend.application.runtime
 import javax.inject.Inject
 
 class SyncNetworkPermissionUseCase @Inject constructor(
-    private val runtime: TransferRuntimeCoordinator,
+    private val transferRuntimeCoordinator: TransferRuntimeCoordinator,
 ) {
-    operator fun invoke(isGranted: Boolean) = runtime.syncNetworkPermission(isGranted = isGranted)
+    operator fun invoke(isGranted: Boolean) = transferRuntimeCoordinator.syncNetworkPermission(isGranted = isGranted)
 }

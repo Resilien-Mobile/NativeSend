@@ -10,12 +10,12 @@ import javax.inject.Singleton
 
 @Singleton
 class SettingPreferencesRepositoryImpl @Inject constructor(
-    private val preferencesDataStore: NativeSendPreferencesDataStore,
+    private val nativeSendPreferencesDataStore: NativeSendPreferencesDataStore,
 ) : SettingPreferencesRepository {
-    override fun observeSettings() = preferencesDataStore.observeSettings()
+    override fun observeSettings() = nativeSendPreferencesDataStore.observeSettings()
 
     override suspend fun syncSettings(
         transform: (AppSettings) -> Result<AppSettings, SettingError>,
     ): Result<Unit, SettingError> =
-        preferencesDataStore.syncSettings(transform = transform)
+        nativeSendPreferencesDataStore.syncSettings(transform = transform)
 }

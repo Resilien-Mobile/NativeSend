@@ -7,10 +7,10 @@ import javax.inject.Inject
 
 @HiltAndroidApp
 class NativeSendApplication : Application() {
-    @Inject lateinit var initializeNativeSend: InitializeNativeSendUseCase
+    @Inject lateinit var initializeNativeSendUseCase: InitializeNativeSendUseCase
 
     override fun onCreate() {
         super.onCreate()
-        initializeNativeSend()
+        initializeNativeSendUseCase()
     }
 }

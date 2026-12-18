@@ -4,7 +4,7 @@ import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import javax.inject.Inject
 
 class AbortTransferUseCase @Inject constructor(
-    private val gateway: TransferGateway,
+    private val transferGateway: TransferGateway,
 ) {
-    operator fun invoke(id: String) = gateway.abortTransfer(transferId = id)
+    operator fun invoke(id: String) = transferGateway.abortTransfer(transferId = id)
 }

@@ -4,7 +4,7 @@ import com.baidaidai.nativesend.domain.setting.repository.SettingPreferencesRepo
 import javax.inject.Inject
 
 class ObserveSettingsUseCase @Inject constructor(
-    private val repository: SettingPreferencesRepository,
+    private val settingPreferencesRepository: SettingPreferencesRepository,
 ) {
-    operator fun invoke() = repository.observeSettings()
+    operator fun invoke() = settingPreferencesRepository.observeSettings()
 }

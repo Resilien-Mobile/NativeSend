@@ -3,7 +3,7 @@ package com.baidaidai.nativesend.application.runtime
 import javax.inject.Inject
 
 class ReportForegroundServiceFailureUseCase @Inject constructor(
-    private val runtime: TransferRuntimeCoordinator,
+    private val transferRuntimeCoordinator: TransferRuntimeCoordinator,
 ) {
-    operator fun invoke(error: Throwable) = runtime.reportForegroundServiceFailure(error = error)
+    operator fun invoke(error: Throwable) = transferRuntimeCoordinator.reportForegroundServiceFailure(error = error)
 }

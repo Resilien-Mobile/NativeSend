@@ -33,7 +33,7 @@ private val Context.nativeSendPreferences by preferencesDataStore("nativesend")
 class NativeSendPreferencesDataStore @Inject constructor(
     @ApplicationContext context: Context,
 ) {
-    private val store = context.applicationContext.nativeSendPreferences
+    private val preferencesDataStore = context.applicationContext.nativeSendPreferences
     private val alias = stringPreferencesKey("alias")
     private val theme = stringPreferencesKey("theme")
     private val dynamic = booleanPreferencesKey("dynamic_colors")
@@ -46,7 +46,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
     private val port = intPreferencesKey("port")
     private val settingsMutex = Mutex()
     private val data =
-        store.data.catch { error ->
+        preferencesDataStore.data.catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
 
@@ -66,9 +66,9 @@ class NativeSendPreferencesDataStore @Inject constructor(
                     )
                 },
             ) {
-                val current = store.data.first().toAppSettings()
+                val current = preferencesDataStore.data.first().toAppSettings()
                 transform(current).andThen { next ->
-                    store.edit { values ->
+                    preferencesDataStore.edit { values ->
                         values[alias] = next.alias
                         values[theme] = next.themeMode.name
                         values[dynamic] = next.isDynamicColorEnabled

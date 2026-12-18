@@ -9,7 +9,7 @@ import com.github.michaelbull.result.Result
 import javax.inject.Inject
 
 class SendFilesUseCase @Inject constructor(
-    private val gateway: TransferGateway,
+    private val transferGateway: TransferGateway,
 ) {
     suspend operator fun invoke(
         peer: Peer,
@@ -19,7 +19,7 @@ class SendFilesUseCase @Inject constructor(
         if (files.isEmpty()) {
             return Err(error = TransferError(message = "请先选择文件、照片或文本"))
         }
-        return gateway.send(
+        return transferGateway.send(
             peer = peer,
             files = files,
             pin = pin,

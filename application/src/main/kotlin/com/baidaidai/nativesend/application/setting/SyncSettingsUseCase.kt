@@ -9,12 +9,12 @@ import com.github.michaelbull.result.Result
 import javax.inject.Inject
 
 class SyncSettingsUseCase @Inject constructor(
-    private val repository: SettingPreferencesRepository,
+    private val settingPreferencesRepository: SettingPreferencesRepository,
 ) {
     suspend operator fun invoke(
         transform: (AppSettings) -> AppSettings,
     ): Result<Unit, SettingError> =
-        repository.syncSettings { current ->
+        settingPreferencesRepository.syncSettings { current ->
             val next = transform(current)
             if (next.port !in 1024..65535) {
                 Err(error = SettingError(message = "端口范围为 1024–65535"))

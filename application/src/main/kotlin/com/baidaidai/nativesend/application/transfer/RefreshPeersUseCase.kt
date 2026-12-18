@@ -4,7 +4,7 @@ import com.baidaidai.nativesend.application.runtime.TransferRuntimeCoordinator
 import javax.inject.Inject
 
 class RefreshPeersUseCase @Inject constructor(
-    private val runtime: TransferRuntimeCoordinator,
+    private val transferRuntimeCoordinator: TransferRuntimeCoordinator,
 ) {
-    operator fun invoke() = runtime.refresh()
+    operator fun invoke() = transferRuntimeCoordinator.refresh()
 }

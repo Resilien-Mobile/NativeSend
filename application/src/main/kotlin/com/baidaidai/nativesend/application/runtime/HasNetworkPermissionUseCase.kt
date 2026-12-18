@@ -4,7 +4,7 @@ import com.baidaidai.nativesend.domain.runtime.gateway.ForegroundServiceGateway
 import javax.inject.Inject
 
 class HasNetworkPermissionUseCase @Inject constructor(
-    private val gateway: ForegroundServiceGateway,
+    private val foregroundServiceGateway: ForegroundServiceGateway,
 ) {
-    operator fun invoke() = gateway.hasNetworkPermission()
+    operator fun invoke() = foregroundServiceGateway.hasNetworkPermission()
 }

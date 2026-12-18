@@ -22,7 +22,7 @@ class TransferGatewayImpl @Inject constructor(
     private val networkEngine =
         NetworkEngine(
             context = context,
-            scope = applicationScope,
+            applicationScope = applicationScope,
         )
 
     override fun observeTransferState() = networkEngine.state
@@ -45,7 +45,7 @@ class TransferGatewayImpl @Inject constructor(
             )
         },
         block = {
-            networkEngine.addPeer(address = address)
+            networkEngine.registerPeer(address = address)
             Unit
         },
     )
