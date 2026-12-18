@@ -220,7 +220,7 @@ internal class ReceiveStorage(
             outputStream = fileOutputStream,
             commitReceivedFile = {
 
-                resolver.update(
+                val committedDownloadCount = resolver.update(
                     uri,
                     ContentValues()
                         .apply {
@@ -234,7 +234,11 @@ internal class ReceiveStorage(
                     null,
                     null,
                 )
-                Unit
+                check(committedDownloadCount == 1) {
+
+                    "下载文件未能完成保存"
+
+                }
 
             },
             deleteIncompleteFile = deleteIncompleteFile,

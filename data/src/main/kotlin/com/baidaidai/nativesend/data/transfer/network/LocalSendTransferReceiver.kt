@@ -59,7 +59,7 @@ internal class LocalSendTransferReceiver(
      * 解码发送清单并等待审批，接受后建立记录并向发送方返回会话与文件令牌。
      *
      * @param httpRequest prepare-upload 请求；正文包含发送端身份及文件清单，真实来源 IP 用于后续上传授权。
-     * @return 接受后返回包含会话和逐文件令牌的 200 响应；接收关闭、拒绝或超时返回 403，已有批次占用时返回 409。
+     * @return 接受文件后返回包含会话和逐文件令牌的 200 响应；完整短文本提交后返回 204，拒绝或超时为 403，已有批次为 409。
      */
     suspend fun prepareIncomingTransfer(
         httpRequest: LocalSendHttpRequest
@@ -97,6 +97,12 @@ internal class LocalSendTransferReceiver(
 
         }
         createIncomingTransferRecords(receivingSession = receivingSession)
+        saveApprovedInlineCharacters(receivingSession = receivingSession)
+            ?.let { inlineCharactersResponse ->
+
+                return inlineCharactersResponse
+
+            }
         return createAcceptedSessionResponse(receivingSession = receivingSession)
 
     }
@@ -178,8 +184,9 @@ internal class LocalSendTransferReceiver(
                     },
                     failure = { transferError ->
 
-                        createFailedUploadResponse(
-                            incomingFileUpload = incomingFileUpload,
+                        createFailedReceivedContentResponse(
+                            receivingSession = receivingSession,
+                            transferRecordId = incomingFileUpload.transferRecordId,
                             transferError = transferError,
                         )
 
@@ -442,20 +449,75 @@ internal class LocalSendTransferReceiver(
                 "文件名无效"
 
             }
+            val mimeType = fileMetadata
+                .optString(
+                    "fileType",
+                    "application/octet-stream",
+                )
+                .take(n = 200)
+            val completeInlineCharacters = resolveCompleteInlineCharacters(
+                fileMetadata = fileMetadata,
+                fileSize = fileSize,
+                mimeType = mimeType,
+                isSingleFileRequest = rawFileMetadata.length() == 1,
+            )
+            val safeSharedFileName = safeFileName(name = fileName)
             sharedFiles[sharedFileId] = SharedFile(
                 id = sharedFileId,
-                name = safeFileName(name = fileName),
+                name = if (completeInlineCharacters != null && !safeSharedFileName.endsWith(
+                        suffix = ".txt",
+                        ignoreCase = true,
+                    )) {
+
+                    "${safeSharedFileName.take(n = 216)}.txt"
+
+                } else {
+
+                    safeSharedFileName
+
+                },
                 size = fileSize,
-                mimeType = fileMetadata
-                    .optString(
-                        "fileType",
-                        "application/octet-stream",
-                    )
-                    .take(n = 200),
+                mimeType = if (completeInlineCharacters == null) mimeType else "text/plain",
+                text = completeInlineCharacters,
             )
 
         }
         return sharedFiles
+
+    }
+
+    /**
+     * 只把单项文字请求中已证明完整的 preview 作为正文，避免把截断预览保存成完整文件。
+     *
+     * @param fileMetadata 单个协议文件的元数据，preview 必须是真实字符串而不是 null 或其他 JSON 类型。
+     * @param fileSize 协商声明的完整 UTF-8 字节数，必须与预览编码后的字节数一致。
+     * @param mimeType 协议内容类型，只有 text 类型允许走内联文字处理。
+     * @param isSingleFileRequest 只有单文件请求可直接使用 204 完成，混合批次仍由上传接口发送所有正文。
+     * @return 不超过 16 KiB 且长度完全匹配的文字正文；任何证明条件不足时返回 null，保留普通上传流程。
+     */
+    private fun resolveCompleteInlineCharacters(
+        fileMetadata: JSONObject,
+        fileSize: Long,
+        mimeType: String,
+        isSingleFileRequest: Boolean,
+    ): String? {
+
+        if (!isSingleFileRequest || !mimeType.startsWith(prefix = "text/", ignoreCase = true) ||
+            fileSize > LOCAL_SEND_INLINE_CHARACTERS_MAX_BYTES) {
+
+            return null
+
+        }
+        val previewCharacters = fileMetadata.opt("preview") as? String ?: return null
+        if (previewCharacters.length > LOCAL_SEND_INLINE_CHARACTERS_MAX_BYTES) return null
+        val previewByteCount = previewCharacters
+            .toByteArray(charset = Charsets.UTF_8)
+            .size
+        return previewCharacters.takeIf {
+
+            previewByteCount.toLong() == fileSize
+
+        }
 
     }
 
@@ -570,7 +632,7 @@ internal class LocalSendTransferReceiver(
 
     // 获批记录与凭据响应
     /**
-     * 为获批清单中的每个文件建立独立等待记录，字节写入由写入器更新。
+     * 为获批清单中的每个文件建立等待记录并保留来源平台，字节写入由写入器更新。
      *
      * @param receivingSession 已获批准的批次，为其中所有文件创建 Receive/Waiting 记录，ID 使用会话 ID 与文件 ID。
      */
@@ -585,10 +647,80 @@ internal class LocalSendTransferReceiver(
                     id = "${receivingSession.sessionId}:${sharedFile.id}",
                     fileName = sharedFile.name,
                     peerName = receivingSession.sendingPeer.alias,
+                    peerDevicePlatform = receivingSession.sendingPeer.devicePlatform,
+                    peerDeviceType = receivingSession.sendingPeer.deviceType,
                     direction = Direction.Receive,
                     totalBytes = sharedFile.size,
                     mimeType = sharedFile.mimeType,
                 ),
+            )
+
+        }
+
+    }
+
+    /**
+     * 获得明确审批后将完整短文本保存为文件，提交并发布完成事件后才向发送方返回 204。
+     *
+     * @param receivingSession 已获批准并建立文件记录的会话；只有单项且含完整文字时才占用并处理正文。
+     * @return 短文本保存成功为 204，保存或取消失败为对应错误响应；普通文件及不完整预览返回 null 以继续上传。
+     */
+    private suspend fun saveApprovedInlineCharacters(
+        receivingSession: IncomingTransferSession,
+    ): LocalSendHttpResponse? {
+
+        val sharedFile = receivingSession.sharedFiles.values
+            .singleOrNull()
+            ?.takeIf { sharedFile ->
+
+                sharedFile.text != null
+
+            }
+            ?: return null
+        if (!claimIncomingFileUpload(
+                receivingSession = receivingSession,
+                sharedFileId = sharedFile.id,
+            )) {
+
+            return protocolCodec.createErrorResponse(
+                statusCode = 403,
+                errorMessage = "接收请求已取消",
+            )
+
+        }
+        return try {
+
+            incomingFileWriter
+                .saveInlineCharacters(
+                    receivingSession = receivingSession,
+                    sharedFile = sharedFile,
+                )
+                .fold(
+                    success = { completedTransferRecord ->
+
+                        transferStateStore.publishReceivedFile(completedTransferRecord = completedTransferRecord)
+                        LocalSendHttpResponse(
+                            statusCode = 204,
+                            body = "",
+                        )
+
+                    },
+                    failure = { transferError ->
+
+                        createFailedReceivedContentResponse(
+                            receivingSession = receivingSession,
+                            transferRecordId = "${receivingSession.sessionId}:${sharedFile.id}",
+                            transferError = transferError,
+                        )
+
+                    },
+                )
+
+        } finally {
+
+            finishIncomingFileUpload(
+                receivingSession = receivingSession,
+                sharedFileId = sharedFile.id,
             )
 
         }
@@ -708,18 +840,20 @@ internal class LocalSendTransferReceiver(
     /**
      * 将字节写入失败映射到文件状态和 HTTP 状态，仅实际失败发送全局领域错误事件。
      *
-     * @param incomingFileUpload 失败上传的会话和记录定位信息，用于区分取消并更新单文件状态。
+     * @param receivingSession 失败正文所属的会话，读取取消标记以区分用户撤销和真正保存失败。
+     * @param transferRecordId 已建立的文件记录标识，失败时仅更新匹配项。
      * @param transferError 写入器返回的领域失败；非取消时还会发布独立错误事件，其 cause 决定格式或摘要失败状态码。
      * @return 取消为 403、正文格式失败为 400、摘要不匹配为 422，其他失败为 500 的 JSON 错误响应。
      */
-    private fun createFailedUploadResponse(
-        incomingFileUpload: IncomingFileUpload,
+    private fun createFailedReceivedContentResponse(
+        receivingSession: IncomingTransferSession,
+        transferRecordId: String,
         transferError: TransferError,
     ): LocalSendHttpResponse {
 
-        val isCancelled = incomingFileUpload.receivingSession.isCancelled.get()
+        val isCancelled = receivingSession.isCancelled.get()
         transferStateStore.markReceivedFileFailed(
-            transferRecordId = incomingFileUpload.transferRecordId,
+            transferRecordId = transferRecordId,
             isCancelled = isCancelled,
             failureMessage = transferError.message,
         )
