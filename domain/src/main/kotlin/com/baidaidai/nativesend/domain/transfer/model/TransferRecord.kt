@@ -13,7 +13,7 @@ import com.baidaidai.nativesend.domain.peer.model.DevicePlatform
  * @property transferredBytes 已经完成读写的字节数，供实时进度及持续通知使用。
  * @property status 文件当前处于等待、传输、完成、拒绝、取消或失败中的哪一个阶段。
  * @property createdAt 记录创建时的 Unix 毫秒时间；接收保存完成后保留原值。
- * @property mimeType 文件内容类型，用于构造打开文件的系统入口及接收完成通知。
+ * @property mimeType 文件内容类型，用于打开已保存文件、完成通知分类及前台文本读取。
  * @property uri 可供本机打开的内容位置，尚未保存时可以为空。
  * @property error 该文件的结果说明；需要用户确认的完整领域错误通过独立事件流发送。
  * @property peerDevicePlatform 创建记录时识别的对端平台，接收完成通知保留此值而不依赖设备继续在线。

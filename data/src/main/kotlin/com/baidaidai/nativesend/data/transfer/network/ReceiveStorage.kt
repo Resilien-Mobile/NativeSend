@@ -163,7 +163,7 @@ internal class ReceiveStorage(
      * @param fileName 已净化的下载项显示名称，存入 Download/NativeSend。
      * @param mimeType 写入系统下载集合的内容类型。
      * @param filePreparation 登记已插入项的删除动作和已打开输出流，创建失败时清理。
-     * @return IS_PENDING 为 1 的新下载目标；调用提交回调后解除 pending，使完整文件对外可见。
+     * @return IS_PENDING 为 1 的新下载目标；提交后解除 pending，使完整文件对外可见。
      */
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun createMediaStoreDestination(
@@ -173,6 +173,7 @@ internal class ReceiveStorage(
     ): ReceivedFileDestination {
 
         val resolver = context.contentResolver
+        val receivedDirectoryPath = "${Environment.DIRECTORY_DOWNLOADS}/NativeSend"
         val values =
             ContentValues()
                 .apply {
@@ -187,7 +188,7 @@ internal class ReceiveStorage(
                     )
                     put(
                         MediaStore.Downloads.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_DOWNLOADS}/NativeSend",
+                        receivedDirectoryPath,
                     )
                     put(
                         MediaStore.Downloads.IS_PENDING,
@@ -252,7 +253,7 @@ internal class ReceiveStorage(
      *
      * @param fileName 已净化名称，Android 9 应用专属下载目录重名时追加前缀序号。
      * @param filePreparation 登记本地文件删除动作及输出流，FileProvider 地址生成等后续步骤失败时统一回滚。
-     * @return 带可授予读取权限的 FileProvider URI 的本地目标，成功提交无需额外平台操作。
+     * @return 带可授予文件读取权限的 FileProvider 目标，成功提交无需额外平台操作。
      */
     private fun createApplicationDownloadDestination(
         fileName: String,

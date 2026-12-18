@@ -168,11 +168,11 @@ class NotificationGatewayImpl @Inject constructor(
                     },
                 ) {
 
-                    val open =
+                    val openReceivedFilePendingIntent =
                         PendingIntent.getActivity(
                             context,
                             0,
-                            createReceivedFileOpenIntent(record = record),
+                            createReceivedFileOpenIntent(receivedFileRecord = record),
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                         )
                     val notification =
@@ -195,7 +195,7 @@ class NotificationGatewayImpl @Inject constructor(
                             )
                             .setContentTitle(getReceivedFileNotificationTitle(mimeType = record.mimeType))
                             .setContentText("${record.fileName} · 来自 ${record.peerName}")
-                            .setContentIntent(open)
+                            .setContentIntent(openReceivedFilePendingIntent)
                             .setCategory(NotificationCompat.CATEGORY_STATUS)
                             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                             .setAutoCancel(true)
@@ -213,50 +213,44 @@ class NotificationGatewayImpl @Inject constructor(
 
     }
 
-    // 文件打开入口与通知文案
+    // 已保存文件的系统打开入口
 
     /**
-     * 创建用于打开已保存文件的 Intent，应用进程退出后仍可使用。
+     * 为已保存文件构造系统打开方式选择器，按实际文件 URI 隔离不同通知的 PendingIntent。
      *
-     * @param record URI 非空的已保存文件记录，提供打开目标、MIME 类型和授权 ClipData 的文件名称。
-     * @return 带独立文件 URI 标识及临时读取授权的系统打开方式选择 Intent；此处仅构造，不启动 Activity。
+     * @param receivedFileRecord 已完成且文件 URI 非空的接收记录，提供实际文件地址、名称和内容类型。
+     * @return 携带文件 URI、MIME 类型及临时只读授权的系统选择器；仅构造入口，由用户点击通知后启动。
      */
     private fun createReceivedFileOpenIntent(
-        record: TransferRecord
+        receivedFileRecord: TransferRecord,
     ): Intent {
 
-        val uri = Uri.parse(requireNotNull(value = record.uri))
-        val viewIntent =
-            Intent(Intent.ACTION_VIEW)
-                .apply {
+        val receivedFileUri = Uri.parse(requireNotNull(value = receivedFileRecord.uri))
+        val viewReceivedFileIntent = Intent(Intent.ACTION_VIEW)
+            .apply {
 
-                    setDataAndType(
-                        uri,
-                        record.mimeType,
-                    )
-                    clipData =
-                        ClipData.newRawUri(
-                            record.fileName,
-                            uri,
-                        )
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setDataAndType(receivedFileUri, receivedFileRecord.mimeType)
+                clipData = ClipData.newRawUri(receivedFileRecord.fileName, receivedFileUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-                }
+            }
         return Intent
             .createChooser(
-                viewIntent,
+                viewReceivedFileIntent,
                 "打开文件",
             )
             .apply {
 
-                // 每个文件 URI 单独标识 PendingIntent，避免选择器附加数据被其他文件覆盖。
-                data = uri
-                clipData = viewIntent.clipData
+                // 外层入口按实际文件区分，多个完成通知不会覆盖彼此的打开目标。
+                data = receivedFileUri
+                clipData = viewReceivedFileIntent.clipData
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
             }
 
     }
+
+    // 接收完成通知文案
 
     /**
      * 按规范化 MIME 类型选择收到图片、文本或文件的通知标题。

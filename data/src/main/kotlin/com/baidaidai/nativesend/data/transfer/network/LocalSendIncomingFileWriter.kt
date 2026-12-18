@@ -327,11 +327,11 @@ internal class LocalSendIncomingFileWriter(
 
     // 完成记录构造与失败回滚
     /**
-     * 为已经提交的文件构造完成记录，保留创建时间和来源设备平台，供离线后的完成通知使用。
+     * 为已经提交的文件构造完成记录，保留创建时间及来源平台，供后续通知使用。
      *
      * @param incomingFileContent 提供文件名、声明大小、发送设备和原记录 ID，原记录创建时间会被保留。
-     * @param receivedFileDestination 已成功提交的文件目标，用其可分享 URI 填入完成记录。
-     * @return 带来源平台、状态 Completed 且已传字节等于总大小的接收记录；此处仅构造对象，不发布通知事件。
+     * @param receivedFileDestination 已成功提交的文件目标，提供可分享的实际文件 URI。
+     * @return 保留来源平台、状态 Completed 且已传字节等于总大小的接收记录；仅构造对象，不发布通知事件。
      */
     private fun createCompletedTransferRecord(
         incomingFileContent: IncomingFileContent,
