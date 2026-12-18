@@ -20,7 +20,6 @@ import javax.net.ssl.X509KeyManager
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 
 /** A private, stable identity; excluded from Android backup so cloned devices never share it. */
@@ -28,7 +27,7 @@ internal class LocalIdentity(
     context: Context,
 ) {
     private val password = "NativeSend-local-identity".toCharArray()
-    private val store = KeyStore.getInstance("PKCS12")
+    private val keyStore = KeyStore.getInstance("PKCS12")
     val certificate: X509Certificate
     val fingerprint: String
     val sslContext: SSLContext
@@ -42,17 +41,16 @@ internal class LocalIdentity(
             )
         if (file.isFile) {
             file.inputStream().use {
-                store.load(
+                keyStore.load(
                     it,
                     password,
                 )
             }
         } else {
-            store.load(
+            keyStore.load(
                 null,
                 password,
             )
-            val provider = BouncyCastleProvider()
             val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
             val subject = X500Name("CN=NativeSend")
             val now = System.currentTimeMillis()
@@ -68,9 +66,10 @@ internal class LocalIdentity(
                     subject,
                     pair.public,
                 )
-            val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(provider).build(pair.private)
-            val cert = JcaX509CertificateConverter().setProvider(provider).getCertificate(builder.build(signer))
-            store.setKeyEntry(
+            // 使用系统默认 JCA Provider 处理签名和证书解析。
+            val signer = JcaContentSignerBuilder("SHA256withRSA").build(pair.private)
+            val cert = JcaX509CertificateConverter().getCertificate(builder.build(signer))
+            keyStore.setKeyEntry(
                 "localsend",
                 pair.private,
                 password,
@@ -82,21 +81,21 @@ internal class LocalIdentity(
                     "${file.name}.tmp",
                 )
             temporary.outputStream().use {
-                store.store(
+                keyStore.store(
                     it,
                     password,
                 )
             }
             check(temporary.renameTo(file)) { "无法保存设备证书" }
         }
-        certificate = store.getCertificate("localsend") as X509Certificate
+        certificate = keyStore.getCertificate("localsend") as X509Certificate
         fingerprint = certificateFingerprint(certificate = certificate)
-        val manager = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-        manager.init(
-            store,
+        val keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        keyManagerFactory.init(
+            keyStore,
             password,
         )
-        keyManagers = manager.keyManagers.map { keyManager ->
+        keyManagers = keyManagerFactory.keyManagers.map { keyManager ->
             if (keyManager is X509KeyManager) {
                 LocalSendClientKeyManager(delegate = keyManager)
             } else {
