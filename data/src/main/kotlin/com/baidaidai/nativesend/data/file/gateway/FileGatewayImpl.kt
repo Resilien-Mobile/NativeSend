@@ -11,8 +11,10 @@ import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
+import com.github.michaelbull.result.flatten
 import com.github.michaelbull.result.fold
 import com.github.michaelbull.result.get
+import com.github.michaelbull.result.onErr
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.UUID
@@ -26,42 +28,44 @@ class FileGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : FileGateway {
     override suspend fun resolveSharedUris(sharedUris: List<String>): Result<FileSelectionResult, FileError> =
-        withContext(context = Dispatchers.IO) {
-            val errors = mutableListOf<FileError>()
-            val files = mutableListOf<SharedFile>()
-            sharedUris.forEach { sharedUri ->
-                resolveSharedUri(sharedUri = sharedUri).fold(
-                    success = { sharedFile -> files += sharedFile },
-                    failure = { fileError -> errors += fileError },
+        catchingResult(
+            mapError = { error ->
+                FileError(
+                    message = "无法读取所选文件：${error.localizedMessage ?: "未知错误"}",
+                    cause = error,
                 )
+            },
+        ) {
+            withContext(context = Dispatchers.IO) {
+                val errors = mutableListOf<FileError>()
+                val files = mutableListOf<SharedFile>()
+                sharedUris.forEach { sharedUri ->
+                    resolveSharedUri(sharedUri = sharedUri).fold(
+                        success = { sharedFile -> files += sharedFile },
+                        failure = { fileError -> errors += fileError },
+                    )
+                }
+                if (files.isEmpty() && errors.isNotEmpty()) {
+                    Err(
+                        error = FileError(
+                            message = errors.joinToString(separator = "\n") { it.message },
+                            cause = errors.first().cause,
+                        ),
+                    )
+                } else {
+                    Ok(
+                        value = FileSelectionResult(
+                            files = files,
+                            errors = errors,
+                        ),
+                    )
+                }
             }
-            if (files.isEmpty() && errors.isNotEmpty()) {
-                Err(
-                    error = FileError(
-                        message = errors.joinToString(separator = "\n") { it.message },
-                        cause = errors.first().cause,
-                    ),
-                )
-            } else {
-                Ok(
-                    value = FileSelectionResult(
-                        files = files,
-                        errors = errors.map { it.message },
-                    ),
-                )
-            }
-        }
+        }.flatten()
 
-    private fun resolveSharedUri(sharedUri: String): Result<SharedFile, FileError> = catchingResult(
-        mapError = { error ->
-            FileError(
-                message = "无法读取所选文件：${error.localizedMessage ?: "未知错误"}",
-                cause = error,
-            )
-        },
-    ) {
+    private fun resolveSharedUri(sharedUri: String): Result<SharedFile, FileError> {
         var temporaryFile: File? = null
-        try {
+        return try {
             val uri = Uri.parse(sharedUri)
             val resolver = context.contentResolver
             var name: String? = null
@@ -126,32 +130,41 @@ class FileGatewayImpl @Inject constructor(
                 size = target.length()
                 actualUri = Uri.fromFile(target)
             }
-            SharedFile(
-                name = actualName,
-                size = size,
-                mimeType = resolver.getType(uri) ?: "application/octet-stream",
-                uri = actualUri.toString(),
+            Ok(
+                value = SharedFile(
+                    name = actualName,
+                    size = size,
+                    mimeType = resolver.getType(uri) ?: "application/octet-stream",
+                    uri = actualUri.toString(),
+                ),
             )
         } catch (error: Throwable) {
-            try {
-                temporaryFile?.delete()
-            } catch (cleanupError: SecurityException) {
-                error.addSuppressed(cleanupError)
-            }
-            throw error
+            catchingResult(
+                mapError = { cleanupError -> cleanupError },
+            ) {
+                temporaryFile?.let { file ->
+                    check(file.delete() || !file.exists()) { "无法删除临时文件 ${file.name}" }
+                }
+            }.onErr { cleanupError -> error.addSuppressed(cleanupError) }
+            Err(
+                error = FileError(
+                    message = "无法读取所选文件：${error.localizedMessage ?: "未知错误"}",
+                    cause = error,
+                ),
+            )
         }
     }
 
     override suspend fun cleanupExpiredSharedFiles(): Result<Unit, FileError> =
-        withContext(context = Dispatchers.IO) {
-            catchingResult(
-                mapError = { error ->
-                    FileError(
-                        message = "无法清理临时文件：${error.localizedMessage ?: "未知错误"}",
-                        cause = error,
-                    )
-                },
-            ) {
+        catchingResult(
+            mapError = { error ->
+                FileError(
+                    message = "无法清理临时文件：${error.localizedMessage ?: "未知错误"}",
+                    cause = error,
+                )
+            },
+        ) {
+            withContext(context = Dispatchers.IO) {
                 val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
                 File(
                     context.cacheDir,

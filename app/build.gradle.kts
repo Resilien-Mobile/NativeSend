@@ -34,6 +34,7 @@ android {
 
 dependencies {
     implementation(project(":application"))
+    implementation(project(":core"))
     implementation(project(":ui"))
     implementation(project(":service"))
     implementation(project(":domain"))
@@ -44,6 +45,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlin.result)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     ksp(libs.kotlin.metadata.jvm)

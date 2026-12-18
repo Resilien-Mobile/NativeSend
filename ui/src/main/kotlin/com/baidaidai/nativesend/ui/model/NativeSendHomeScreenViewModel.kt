@@ -14,7 +14,6 @@ import com.baidaidai.nativesend.application.transfer.RegisterPeerUseCase
 import com.baidaidai.nativesend.application.transfer.RespondToTransferUseCase
 import com.baidaidai.nativesend.application.transfer.SendFilesUseCase
 import com.baidaidai.nativesend.domain.error.NativeSendError
-import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
@@ -72,7 +71,7 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     val selectedSendPeer = mutableSelectedSendPeer.asStateFlow()
 
     // 独立错误事件
-    private val mutableHomeScreenError = MutableSharedFlow<NativeSendError?>()
+    private val mutableHomeScreenError = MutableSharedFlow<NativeSendError?>(replay = 1)
     val homeScreenError = mutableHomeScreenError.asSharedFlow()
 
     // 操作提示
@@ -93,12 +92,9 @@ class NativeSendHomeScreenViewModel @Inject constructor(
         viewModelScope.launch {
             resolveSharedUrisUseCase(sharedUris = sharedUris.distinct())
                 .onOk { selection ->
-                    selection.errors.firstOrNull()?.let { message ->
+                    selection.errors.firstOrNull()?.let { error ->
                         mutableHomeScreenError.emit(
-                            value = FileError(
-                                message = message,
-                                title = "读取文件失败",
-                            ),
+                            value = error,
                         )
                     }
                     mutableSelectedFiles.update { currentSelectedFiles ->
@@ -250,13 +246,17 @@ class NativeSendHomeScreenViewModel @Inject constructor(
         title: String,
         message: String,
     ) {
+        reportError(
+            error = TransferError(
+                message = message,
+                title = title,
+            ),
+        )
+    }
+
+    fun reportError(error: NativeSendError) {
         viewModelScope.launch {
-            mutableHomeScreenError.emit(
-                value = TransferError(
-                    message = message,
-                    title = title,
-                ),
-            )
+            mutableHomeScreenError.emit(value = error)
         }
     }
 

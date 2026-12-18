@@ -1,5 +1,6 @@
 package com.baidaidai.nativesend.domain.transfer.model
 
+import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import java.util.UUID
 
@@ -70,5 +71,5 @@ data class TransferState(
 
 data class FileSelectionResult(
     val files: List<SharedFile>,
-    val errors: List<String> = emptyList(),
+    val errors: List<FileError> = emptyList(),
 )
