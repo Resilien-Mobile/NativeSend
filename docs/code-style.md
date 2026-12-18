@@ -42,7 +42,11 @@ ViewModel 的状态和事件声明集中在类的前部，再排列操作方法�
 
 页面通过 `ui.components` 中的可复用控件组合内容。跨功能复用的组件放入 `common` 或 `common.settings` 等职责明确的子包；只属于某个功能的组件保留在对应功能包。提取具有明确职责的重复布局和行为，显式传递状态和回调，避免没有实际作用的包装层。
 
-UiState 只保留必要的布尔交互标志。数据和偏好直接暴露为流，按需使用 `stateIn`。领域错误不进入 UiState：沿用 RootLessStore 的 `MutableSharedFlow<NativeSendError?>` / `asSharedFlow`，由 ViewModel 发出错误，用户确认后通过 `clearError()` 发出 `null`。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集两个 ViewModel 的错误事件，并统一展示必须通过按钮确认的全局弹窗。页面及页面弹窗组件不收集错误。可能失败的操作使用 Michael Bull 的 `Result<Value, Error>`，ViewModel 通过 `onOk` / `onErr` 处理结果；异常式 API 的适配放在平台边界，继续向外抛出协程取消和不可恢复错误。
+UiState 只保留必要的布尔交互标志。数据和偏好直接暴露为流，按需使用 `stateIn`。领域错误不进入 UiState：沿用 RootLessStore 的 `MutableSharedFlow<NativeSendError?>` / `asSharedFlow`，由 ViewModel 发出错误，用户确认后通过 `clearError()` 发出 `null`。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集两个 ViewModel 的错误事件，并统一展示必须通过按钮确认的全局弹窗。页面及页面弹窗组件不收集错误。可能失败的操作使用 Michael Bull 的 `Result<Value, Error>`，ViewModel 通过 `onOk` / `onErr` 处理结果；异常式 API 的适配放在平台边界，捕获的 `Throwable` 统一转换为对应的领域 Error 返回或上报。
+
+异常边界优先复用 `catchingResult`，将 `Throwable` 转换为对应的领域 Error，并保留原始 `cause`。需要手写捕获来清理资源或生成协议响应时，每个 `try` 只使用一个 `catch (error: Throwable)`；捕获后直接构造领域 Error，不为 `CancellationException` 或 `Error` 增加重新抛出的特例。不要连续堆叠不同异常类型的 `catch`，也不要忽略失败的 Result。资源清理失败附加为原异常的 suppressed，继续向上保留完整原因。
+
+同步操作通过 Result 返回领域错误；异步设备发现、文件接收、设置读取等错误通过独立事件流交给运行时协调器，再由 ViewModel 发出。运行时错误队列保留界面订阅前的事件，ViewModel 的错误 SharedFlow 使用 `replay = 1` 保留尚未确认的错误，确认时发出 `null`；同一个同步失败不再重复发送后台事件。批量文件解析中的部分失败也保留领域 Error 对象，不提前转成字符串；传输记录可以保留单项错误说明，但全局错误不存入 TransferState。
 
 ## 领域术语
 
