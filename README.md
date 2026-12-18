@@ -7,8 +7,9 @@
 - 通过 UDP 组播自动发现设备，也可输入 IP 地址及端口手动连接。
 - 通过系统文件选择器、照片选择器或 Android 分享菜单添加文件；可发送文字内容。
 - 默认在接收前逐次确认；可显式开启“自动保存文件”，直接接收并保存到指定目录。
-- 可显式开启“前台接收服务”，通过 Android 前台服务持续作为局域网接收端，退到后台也能直接保存文件。
+- 可显式开启“前台接收服务”，通过 Android 前台服务持续作为局域网接收端，退到后台也能确认接收或按自动保存偏好保存文件。
 - 可独立开启“接收完成通知”，每个成功保存的文件、图片或文本都会发出一条完成通知。
+- 前台收到文字后可在弹窗中复制完整内容，识别为受支持的链接时也可手动打开。
 - HTTPS 加密传输，使用本机持久证书及 SHA-256 证书指纹识别设备。
 - 流式读写文件，展示传输进度，支持取消；传输失败会清理未完成的接收文件。
 - 默认保存到 `Download/NativeSend`，也可通过系统目录选择器指定接收位置。
@@ -41,7 +42,7 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 1. 两台设备连接同一 Wi-Fi 或局域网，并打开 NativeSend / LocalSend。
 2. 首次启动按系统提示允许本地网络权限（Android 17+）；开启前台接收服务时可授予通知权限，以显示服务状态和停止按钮。
 3. 在“中控”页面点击分享内容卡片，选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
-4. 默认在接收设备确认请求；启用自动保存或前台接收服务后，文件会直接保存。传输过程中可查看进度和取消。
+4. 默认在接收设备确认请求；只有显式启用自动保存才跳过确认。传输过程中可查看进度和取消。
 5. 文件保存到指定目录，可通过接收完成通知直接打开。设置中可以修改接收目录和设备名称。
 
 发现不到设备时，检查路由器的客户端隔离、防火墙以及两端端口设置。默认 UDP 组播为 `224.0.0.167:53317`，HTTPS 为 TCP `53317`。可使用手动连接指定 `IP:端口`。改变接收端口后，两端需使用匹配的发现配置或手动连接。
@@ -56,13 +57,24 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 | --- | --- | --- |
 | 两个开关均关闭 | 每次确认后保存 | 停止监听 |
 | 仅开启“自动保存文件” | 无需确认，直接保存 | 停止监听 |
-| 开启“前台接收服务” | 始终自动保存，作为接收服务器 | 保持前台服务并继续接收 |
+| 仅开启“前台接收服务” | 每次确认后保存 | 保持监听，通过通知选择接收或拒绝 |
+| 两个开关均开启 | 无需确认，直接保存 | 保持监听并自动保存 |
 
-开启前台接收服务会同时允许接收，自动保存开关显示为开启且暂时不可修改。关闭服务后会恢复之前独立的自动保存设置；关闭“允许接收文件”也会关闭前台接收服务。两项偏好均保存在本机。
+开启前台接收服务会同时允许接收，但不会开启或锁定自动保存开关。关闭“允许接收文件”也会关闭前台接收服务。两项偏好分别保存在本机。
 
 服务通知显示接收状态、本机地址和传输进度，点按可打开应用，点按“停止服务”会关闭前台服务开关；应用已在后台时也会停止监听。普通切换应用不影响服务接收。系统强制停止应用或重启设备后，需要重新打开应用；没有增加开机自启。
 
 前台接收使用 Android 的 [`connectedDevice` 前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)。Android 13+ 即使未授予通知权限仍可运行前台服务，但状态会出现在系统任务管理器中，通知抽屉中的状态和停止按钮需要通知权限，详见 [Android 通知权限说明](https://developer.android.com/develop/ui/compose/notifications/notification-permission)。
+
+后台手动确认使用独立高重要性频道中的 `NotificationCompat.CallStyle` 来电样式，临时替换现有前台服务的常驻通知。系统显示的“拒绝”对应拒绝接收，“接听”对应接收内容；按钮图标和文案由系统提供，详见 [CallStyle 官方说明](https://developer.android.com/develop/ui/compose/notifications/call-style)。点击正文回到应用确认。回到前台、作出选择、发送方取消或请求超时后恢复普通服务通知。该通知不受“接收完成通知”开关控制；若系统通知权限或请求频道被禁用，请打开应用确认，应用不会自动接受，请求到期后拒绝。
+
+接收请求与接收完成通知按发送端信息绘制平台图标：iPhone、iPad 和 Mac 使用苹果，Android 使用机器人，Windows 使用四格窗口，Linux 使用企鹅。无法识别平台时使用手机、电脑或通用设备图标，不根据用户昵称猜测系统。图形来自本地矢量资源，无需联网；接收记录保留发送平台，设备离线后完成通知仍使用本次传输的图标。
+
+## 文字复制与链接打开
+
+前台的接收审批弹窗可复制完整短文本预览，复制本身不会接收或拒绝请求。内容保存成功后，前台会逐项显示文字弹窗，提供复制和关闭；自动保存及通过上传接收的较长文本也使用这个入口。关闭弹窗不会删除已保存文件。
+
+复制保留完整正文与原始空白，只读取不超过 256 KiB 的有效 UTF-8 文本；超限或编码无效时提示无法直接复制，文件仍保留，不会复制截断内容。完整内容是受支持的网页、邮件、电话或地图链接时，另显示“打开”操作，只有用户点击后才交给系统处理。电话链接只打开拨号入口，不自动呼叫；本地文件地址、`javascript:` 或 `intent:` 等内容不提供打开入口。
 
 ## 接收完成通知
 
@@ -80,7 +92,7 @@ domain/          纯 Kotlin 领域模型、Repository / Gateway 契约
 data/            网络、存储、平台 Gateway 实现与 Hilt 绑定
 application/     UseCase、运行时状态协调和业务策略
 ui/              layout、平台 effects、screens、components、navigation、Hilt ViewModel
-core/            公共协程作用域与共享 Android 资源
+core/            公共协程作用域、前台通知宿主与共享 Android 资源
 service/         显式开启的 connectedDevice 前台接收服务
 ```
 
@@ -98,7 +110,7 @@ UI 按页面划分状态、动作和平台事件。`NativeSendHomeScreenViewMode
 
 HTTP 层使用 Ktor `3.6.3`：客户端采用 Android 引擎，接收端采用 Netty HTTPS，文件保持流式读写，HTTP 分块由 Ktor 解码。UDP 组播发现保留原生套接字，证书生成继续使用 Bouncy Castle。依赖及许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
-错误处理沿用 RootLessStore：`FileError`、`TransferError`、`SettingError`、`NotificationError` 和 `RuntimeError` 实现领域 `NativeSendError` 接口，VM 通过 `homeScreenError` / `settingScreenError` 的独立 SharedFlow 发出错误，不进入 UiState。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集，更新本地 `currentError`，跨页面统一展示 `ExpressiveDialog`。错误弹窗只能点击“知道了”确认，由对应 VM 发出 `null` 关闭，外部点击和返回键不会关闭。发送和注册失败仅通过 Result 发出一次；监听启动及前台服务错误经运行时事件转发。错误确认后处理跨页接收请求，其余弹窗仅在所属页面显示；普通连接成功提示仍使用 Snackbar。
+错误处理沿用 RootLessStore：`FileError`、`TransferError`、`SettingError`、`NotificationError` 和 `RuntimeError` 实现领域 `NativeSendError` 接口，VM 通过 `homeScreenError` / `settingScreenError` 的独立 SharedFlow 发出错误，不进入 UiState。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集，更新本地 `currentError`，跨页面统一展示 `ExpressiveDialog`。错误弹窗只能点击“知道了”确认，由对应 VM 发出 `null` 关闭，外部点击和返回键不会关闭。发送和注册失败仅通过 Result 发出一次；监听启动及前台服务错误经运行时事件转发。有时限的跨页接收请求优先展示，未确认错误保留到审批后处理；其余弹窗仅在所属页面显示，普通连接成功提示仍使用 Snackbar。
 
 文件准备、发送、设备注册、偏好写入和前台服务启停使用与 RootLessStore 一致的 `com.michael-bull.kotlin-result:kotlin-result:2.3.1`，公开操作返回 `Result<Value, Error>`。预期校验失败直接返回 `Err`，VM 使用 `onOk` / `onErr`，不再包裹 `try/catch`。异常式平台 API 在边界通过 `catchingResult` 将捕获的 `Throwable` 转换为领域错误并保留 `cause`，不设置取消或 Java `Error` 的重抛特例。设置在同一互斥区内读取原值、执行返回 Result 的变换，仅 `Ok` 时落盘。批次选择保留可读取的文件和领域错误，全部失败时返回 `Err`；发送失败由网络层真实返回结果。取消操作通过会话的协程 Job 和接收流终止传输。
 
@@ -110,6 +122,6 @@ HTTPS 客户端通过 Ktor Android 引擎复用本机持久化证书及 JCA KeyM
 
 两个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。
 
-协议实现包括 `info`、`register`、`prepare-upload`、`upload`、`cancel`，接收时校验会话、来源地址、文件 token、长度及可选的 SHA-256 文件校验值。自动保存模式只跳过人工确认，仍保留这些协议校验和失败文件清理。未实现浏览器分享 / Download API，发现报文将 `download` 声明为 `false`。当前不支持断点续传、接收端 PIN 或文件夹递归选择。组播发现受网络环境限制，手动连接可作为补充。
+协议实现包括 `info`、`register`、`prepare-upload`、`upload`、`cancel`，接收时校验会话、来源地址、文件 token、长度及可选的 SHA-256 文件校验值。自动保存模式只跳过人工确认，仍保留这些协议校验和失败文件清理。完整短文本兼容 LocalSend 的 prepare 预览与 204 快速响应：通过长度校验且保存提交成功后才返回完成；预览被截断时继续通过 upload 接收完整正文。文本同样保存为可打开的文件并产生接收完成事件。未实现浏览器分享 / Download API，发现报文将 `download` 声明为 `false`。当前不支持断点续传、接收端 PIN 或文件夹递归选择。组播发现受网络环境限制，手动连接可作为补充。
 
 未引入上游源码或 Git submodule；协议通过独立原生实现接入。该项目不是 LocalSend 官方客户端。
