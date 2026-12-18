@@ -17,6 +17,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -25,7 +26,16 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Application policy and the sole owner of the process-wide listener lifecycle. */
+/**
+ * 根据界面可见性、权限和持久化偏好协调进程级接收监听器与前台服务。
+ *
+ * @property transferGateway 提供接收监听器、附近设备、传输事件及领域错误的传输适配接口。
+ * @property settingPreferencesRepository 提供当前偏好、读取错误及服务启用开关原子更新的设置仓储。
+ * @property foregroundServiceGateway 根据当前 Android 权限启动或停止持续接收服务的运行环境适配接口。
+ * @property notificationGateway 文件成功保存后按当前偏好发布系统接收通知的适配接口。
+ * @property fileGateway 初始化时清理过期共享缓存的文件适配接口。
+ * @property applicationScope 与进程同寿命的协程作用域，承载错误转发、接收通知和运行策略订阅。
+ */
 @Singleton
 class TransferRuntimeCoordinator @Inject constructor(
     private val transferGateway: TransferGateway,
@@ -35,147 +45,390 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val fileGateway: FileGateway,
     @ApplicationScope private val applicationScope: CoroutineScope,
 ) {
-    private val isInitialized = AtomicBoolean(false)
-    private val isUiVisible = MutableStateFlow(false)
-    private val hasNetworkPermission = MutableStateFlow(foregroundServiceGateway.hasNetworkPermission())
-    private val runtimeRevision = MutableStateFlow(0L)
-    private val isForegroundRunning = MutableStateFlow(false)
-    val foregroundServiceState = isForegroundRunning.asStateFlow()
-    private val runtimeError = Channel<NativeSendError>(capacity = Channel.UNLIMITED)
-    val error = runtimeError.receiveAsFlow()
-    private var isForegroundRequested = false
-    private var listenerPort: Int? = null
 
-    private data class RuntimeRequest(
-        val settings: AppSettings,
-        val isVisible: Boolean,
-        val hasNetworkPermission: Boolean,
-        val isForegroundRunning: Boolean,
-    )
+    // 生命周期与重算触发
+    private val hasInitializedRuntime = AtomicBoolean(false)
+    private val applicationVisibilityState = MutableStateFlow(false)
+    private val localNetworkPermissionState = MutableStateFlow(foregroundServiceGateway.hasNetworkPermission())
+    private val runtimeReconciliationRevision = MutableStateFlow(0L)
 
-    fun initialize() {
-        if (!isInitialized.compareAndSet(
+    // 前台服务与监听器状态
+    private val mutableForegroundServiceRunningState = MutableStateFlow(false)
+    val foregroundServiceRunningState = mutableForegroundServiceRunningState.asStateFlow()
+    private var isForegroundServiceStartRequested = false
+    private var listeningPort: Int? = null
+
+    // 独立领域错误事件
+    private val pendingRuntimeErrors = Channel<NativeSendError>(capacity = Channel.UNLIMITED)
+    val runtimeErrorEvents = pendingRuntimeErrors.receiveAsFlow()
+
+    // 初始化与外部生命周期输入
+
+    /** 仅执行一次后台订阅注册，并清理过期共享缓存。 */
+    fun initializeTransferRuntime() {
+
+        if (!hasInitializedRuntime.compareAndSet(
                 false,
                 true,
             )
         ) {
+
             return
+
         }
-        applicationScope.launch {
-            fileGateway.cleanupExpiredSharedFiles().onErr { error ->
-                runtimeError.send(element = error)
-            }
+        cleanupExpiredSharedContent()
+        forwardRuntimeErrors(sourceErrorEvents = transferGateway.observeErrors())
+        forwardRuntimeErrors(sourceErrorEvents = settingPreferencesRepository.observeErrors())
+        observeReceivedFilesForNotifications()
+        observeRuntimeLifecycleRequests()
+
+    }
+
+    /**
+     * 同步宿主界面可见性，驱动普通接收监听器的启动或停止。
+     *
+     * @param isApplicationVisible 宿主界面当前是否可见；变更会触发运行策略重算，并限制前台服务首次启动时机。
+     */
+    fun syncApplicationVisibility(
+        isApplicationVisible: Boolean
+    ) {
+
+        applicationVisibilityState.value = isApplicationVisible
+
+    }
+
+    /**
+     * 同步本地网络权限结果；权限丢失时协调器会关闭接收与前台服务。
+     *
+     * @param hasLocalNetworkPermission 当前系统要求的本地网络授权是否满足；false 会阻止或终止监听与持续服务。
+     */
+    fun syncLocalNetworkPermission(
+        hasLocalNetworkPermission: Boolean
+    ) {
+
+        localNetworkPermissionState.value = hasLocalNetworkPermission
+
+    }
+
+    /**
+     * 同步 Android 前台服务实际运行状态，与用户保存的启用偏好分开记录。
+     *
+     * @param isForegroundServiceRunning 服务成功注册前台通知后为 true，销毁后为 false；用于判断应用隐藏后是否维持监听。
+     */
+    fun syncForegroundServiceRunningState(
+        isForegroundServiceRunning: Boolean
+    ) {
+
+        mutableForegroundServiceRunningState.value = isForegroundServiceRunning
+
+    }
+
+    /** 触发运行状态重算，并要求传输层重新发现附近设备。 */
+    fun refreshNearbyPeers() {
+
+        runtimeReconciliationRevision.update {
+
+            it + 1
+
         }
+        transferGateway.refresh()
+
+    }
+
+    // 错误转发与前台服务失败恢复
+
+    /**
+     * 前台服务失败时撤销持久化启用状态，并将原始或合并后的领域错误上报。
+     *
+     * @param failure 已包装并保留原始原因的服务领域错误；撤销偏好也失败时会合并两次失败说明后排入错误队列。
+     */
+    fun reportForegroundServiceFailure(
+        failure: RuntimeError
+    ) {
+
         applicationScope.launch {
-            transferGateway.observeErrors().collect { error ->
-                runtimeError.send(element = error)
-            }
-        }
-        applicationScope.launch {
-            settingPreferencesRepository.observeErrors().collect { error ->
-                runtimeError.send(element = error)
-            }
-        }
-        applicationScope.launch {
-            transferGateway.observeReceivedFiles().collect { record ->
-                if (settingPreferencesRepository.observeSettings().first().isReceiveNotificationEnabled) {
-                    notificationGateway.postReceivedFileNotification(record = record).onErr { error ->
-                        runtimeError.send(element = error)
-                    }
+
+            var reportedFailure = failure
+            settingPreferencesRepository
+                .syncSettings {
+
+                    Ok(value = it.copy(isForegroundServiceEnabled = false))
+
                 }
-            }
+                .onErr { error ->
+
+                    reportedFailure = failure.copy(
+                        message = "${failure.message}\n${error.message}",
+                        cause = failure.cause ?: error.cause,
+                    )
+
+                }
+            pendingRuntimeErrors.send(element = reportedFailure)
+
         }
+
+    }
+
+    /**
+     * 将传输或设置读取的领域错误转发到界面订阅前也能保留的队列。
+     *
+     * @param sourceErrorEvents 传输层或设置仓储提供的错误流；每次调用都会在进程作用域启动独立订阅。
+     */
+    private fun forwardRuntimeErrors(
+        sourceErrorEvents: Flow<NativeSendError>
+    ) {
+
         applicationScope.launch {
+
+            sourceErrorEvents.collect { error ->
+
+                pendingRuntimeErrors.send(element = error)
+
+            }
+
+        }
+
+    }
+
+    // 共享缓存清理与接收完成通知
+
+    /** 在进程作用域清理共享缓存，将清理失败交给全局错误通道。 */
+    private fun cleanupExpiredSharedContent() {
+
+        applicationScope.launch {
+
+            fileGateway
+                .cleanupExpiredSharedFiles()
+                .onErr { error ->
+
+                    pendingRuntimeErrors.send(element = error)
+
+                }
+
+        }
+
+    }
+
+    /** 观察已经提交保存的接收文件，并根据当前偏好发送系统通知。 */
+    private fun observeReceivedFilesForNotifications() {
+
+        applicationScope.launch {
+
+            transferGateway
+                .observeReceivedFiles()
+                .collect { receivedFile ->
+
+                    if (settingPreferencesRepository
+                            .observeSettings()
+                            .first()
+                            .isReceiveNotificationEnabled) {
+
+                        notificationGateway
+                            .postReceivedFileNotification(record = receivedFile)
+                            .onErr { error ->
+
+                                pendingRuntimeErrors.send(element = error)
+
+                            }
+
+                    }
+
+                }
+
+        }
+
+    }
+
+    // 运行条件合并与接收策略协调
+
+    /** 合并配置和生命周期快照，在任一输入变化时重新协调监听器与服务。 */
+    private fun observeRuntimeLifecycleRequests() {
+
+        applicationScope.launch {
+
             combine(
                 settingPreferencesRepository.observeSettings(),
-                isUiVisible,
-                hasNetworkPermission,
-                isForegroundRunning,
-                ::RuntimeRequest,
-            ).combine(runtimeRevision) { request, _ -> request }
-                .collect(::reconcileRuntime)
-        }
-    }
+                applicationVisibilityState,
+                localNetworkPermissionState,
+                mutableForegroundServiceRunningState,
+            ) { appSettings,
+                isApplicationVisible,
+                hasLocalNetworkPermission,
+                isForegroundServiceRunning ->
 
-    fun syncUiVisibility(isVisible: Boolean) {
-        isUiVisible.value = isVisible
-    }
-
-    fun syncNetworkPermission(isGranted: Boolean) {
-        hasNetworkPermission.value = isGranted
-    }
-
-    fun syncForegroundServiceState(isRunning: Boolean) {
-        isForegroundRunning.value = isRunning
-    }
-
-    fun refresh() {
-        runtimeRevision.update { it + 1 }
-        transferGateway.refresh()
-    }
-
-    fun reportForegroundServiceFailure(failure: RuntimeError) {
-        applicationScope.launch {
-            var reportedFailure = failure
-            settingPreferencesRepository.syncSettings {
-                Ok(value = it.copy(isForegroundServiceEnabled = false))
-            }.onErr { error ->
-                reportedFailure = failure.copy(
-                    message = "${failure.message}\n${error.message}",
-                    cause = failure.cause ?: error.cause,
+                TransferRuntimeRequest(
+                    appSettings = appSettings,
+                    isApplicationVisible = isApplicationVisible,
+                    hasLocalNetworkPermission = hasLocalNetworkPermission,
+                    isForegroundServiceRunning = isForegroundServiceRunning,
                 )
+
             }
-            runtimeError.send(element = reportedFailure)
+                .combine(runtimeReconciliationRevision) { transferRuntimeRequest, _ ->
+
+                    transferRuntimeRequest
+
+                }
+                .collect { transferRuntimeRequest ->
+
+                    syncTransferRuntimeWithLifecycle(transferRuntimeRequest = transferRuntimeRequest)
+
+                }
+
         }
+
     }
 
-    private suspend fun reconcileRuntime(request: RuntimeRequest) {
-        val settings = request.settings
-        if (request.isForegroundRunning) isForegroundRequested = false
-        if (transferGateway.observeTransferState().value.isRunning && listenerPort != settings.port) {
+    /**
+     * 根据一次完整快照同步接收配置、前台服务及监听器，避免页面各自持有服务生命周期。
+     *
+     * @param transferRuntimeRequest 同一轮合并得到的完整运行条件；端口改变、权限丢失和服务偏好变化均以此快照处理。
+     */
+    private suspend fun syncTransferRuntimeWithLifecycle(
+        transferRuntimeRequest: TransferRuntimeRequest
+    ) {
+
+        val appSettings = transferRuntimeRequest.appSettings
+        if (transferRuntimeRequest.isForegroundServiceRunning) isForegroundServiceStartRequested = false
+        if (transferGateway
+                .observeTransferState()
+                .value
+                .isRunning && listeningPort != appSettings.port) {
+
             transferGateway.stop()
+
         }
-        transferGateway.syncSettings(settings = settings)
-        if (!request.hasNetworkPermission) {
-            if (isForegroundRequested ||
-                request.isForegroundRunning
-            ) {
-                foregroundServiceGateway.stopForegroundService().onErr { error ->
-                    runtimeError.send(element = error)
-                }
-            }
-            isForegroundRequested = false
-            transferGateway.stop()
-            listenerPort = null
+        transferGateway.syncSettings(settings = appSettings)
+        if (!transferRuntimeRequest.hasLocalNetworkPermission) {
+
+            stopForegroundServiceIfRequested(
+                isForegroundServiceRunning = transferRuntimeRequest.isForegroundServiceRunning,
+            )
+            stopTransferListener()
             return
+
         }
-        if (settings.isForegroundServiceEnabled) {
-            if (request.isVisible && !isForegroundRequested && !request.isForegroundRunning) {
-                foregroundServiceGateway.startForegroundService()
-                    .onOk { isForegroundRequested = true }
-                    .onErr { error -> reportForegroundServiceFailure(failure = error) }
-            }
+        syncForegroundServiceWithPreferences(transferRuntimeRequest = transferRuntimeRequest)
+        val shouldRunTransferListener = transferRuntimeRequest.isApplicationVisible ||
+            (appSettings.isForegroundServiceEnabled && transferRuntimeRequest.isForegroundServiceRunning)
+        if (shouldRunTransferListener) {
+
+            startTransferListener(appSettings = appSettings)
+
         } else {
-            if (isForegroundRequested ||
-                request.isForegroundRunning
-            ) {
-                foregroundServiceGateway.stopForegroundService().onErr { error ->
-                    runtimeError.send(element = error)
-                }
-            }
-            isForegroundRequested = false
+
+            stopTransferListener()
+
         }
-        val shouldRun = request.isVisible || (settings.isForegroundServiceEnabled && request.isForegroundRunning)
-        if (shouldRun) {
-            transferGateway.start(settings = settings)
-                .onOk { listenerPort = settings.port.takeIf { transferGateway.observeTransferState().value.isRunning } }
-                .onErr { error ->
-                    listenerPort = null
-                    runtimeError.send(element = error)
-                }
-        } else {
-            transferGateway.stop()
-            listenerPort = null
-        }
+
     }
+
+    // 前台服务启动与停止
+
+    /**
+     * 按持久化偏好申请或停止前台服务；启动申请仅允许由可见界面发起。
+     *
+     * @param transferRuntimeRequest 当前配置、界面可见性与服务实际状态；用于避免重复提交启动并停止已撤销启用的服务。
+     */
+    private suspend fun syncForegroundServiceWithPreferences(
+        transferRuntimeRequest: TransferRuntimeRequest
+    ) {
+
+        if (transferRuntimeRequest.appSettings.isForegroundServiceEnabled) {
+
+            if (transferRuntimeRequest.isApplicationVisible && !isForegroundServiceStartRequested &&
+                !transferRuntimeRequest.isForegroundServiceRunning
+            ) {
+
+                foregroundServiceGateway
+                    .startForegroundService()
+                    .onOk {
+
+                        isForegroundServiceStartRequested = true
+
+                    }
+                    .onErr { error ->
+
+                        reportForegroundServiceFailure(failure = error)
+
+                    }
+
+            }
+
+        } else {
+
+            stopForegroundServiceIfRequested(
+                isForegroundServiceRunning = transferRuntimeRequest.isForegroundServiceRunning,
+            )
+
+        }
+
+    }
+
+    /**
+     * 关闭已经请求启动或实际运行的前台服务，并上报关闭失败。
+     *
+     * @param isForegroundServiceRunning 系统回报的服务实际状态；与本地启动申请标记共同决定是否提交停止请求。
+     */
+    private suspend fun stopForegroundServiceIfRequested(
+        isForegroundServiceRunning: Boolean
+    ) {
+
+        if (isForegroundServiceStartRequested || isForegroundServiceRunning) {
+
+            foregroundServiceGateway
+                .stopForegroundService()
+                .onErr { error ->
+
+                    pendingRuntimeErrors.send(element = error)
+
+                }
+
+        }
+        isForegroundServiceStartRequested = false
+
+    }
+
+    // 接收监听器启动与停止
+
+    /**
+     * 启动接收监听器，记录实际成功监听的端口，并将失败交给全局错误队列。
+     *
+     * @param appSettings 本轮监听使用的设备公告与接收策略；仅在底层确认运行后记住该快照中的端口。
+     */
+    private suspend fun startTransferListener(
+        appSettings: AppSettings
+    ) {
+
+        transferGateway
+            .start(settings = appSettings)
+            .onOk {
+
+                listeningPort = appSettings.port.takeIf {
+
+                    transferGateway
+                        .observeTransferState()
+                        .value
+                        .isRunning
+
+                }
+
+            }
+            .onErr { error ->
+
+                listeningPort = null
+                pendingRuntimeErrors.send(element = error)
+
+            }
+
+    }
+
+    /** 关闭接收监听器并清除当前监听端口记录。 */
+    private fun stopTransferListener() {
+
+        transferGateway.stop()
+        listeningPort = null
+
+    }
+
 }
