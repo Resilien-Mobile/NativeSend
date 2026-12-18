@@ -17,12 +17,16 @@ import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.andThen
 import com.github.michaelbull.result.flatten
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -45,27 +49,44 @@ class NativeSendPreferencesDataStore @Inject constructor(
     private val directory = stringPreferencesKey("directory")
     private val port = intPreferencesKey("port")
     private val settingsMutex = Mutex()
-    private val data =
-        preferencesDataStore.data.catch { error ->
-            if (error is IOException) emit(emptyPreferences()) else throw error
-        }
 
-    private val settings = data.map { values -> values.toAppSettings() }
+    // 读取错误事件：恢复成功前，多处订阅只上报一次。
+    private val isReadErrorReported = AtomicBoolean(false)
+    private val readErrorEvents = Channel<SettingError>(capacity = Channel.UNLIMITED)
+
+    private val settings =
+        preferencesDataStore.data
+            .map { values -> values.toAppSettings() }
+            .onEach { isReadErrorReported.set(false) }
+            .catch { error ->
+                if (isReadErrorReported.compareAndSet(false, true)) {
+                    readErrorEvents.trySend(
+                        element = SettingError(
+                            message = "无法读取设置，已使用默认设置：${error.localizedMessage ?: "请检查存储空间后重试"}",
+                            cause = error,
+                            title = "设置读取失败",
+                        ),
+                    )
+                }
+                emit(value = emptyPreferences().toAppSettings())
+            }
 
     fun observeSettings() = settings
+
+    fun observeErrors(): Flow<SettingError> = readErrorEvents.receiveAsFlow()
 
     suspend fun syncSettings(
         transform: (AppSettings) -> Result<AppSettings, SettingError>,
     ): Result<Unit, SettingError> =
-        settingsMutex.withLock {
-            catchingResult(
-                mapError = { error ->
-                    SettingError(
-                        message = error.localizedMessage ?: "无法保存设置，请重试",
-                        cause = error,
-                    )
-                },
-            ) {
+        catchingResult(
+            mapError = { error ->
+                SettingError(
+                    message = error.localizedMessage ?: "无法保存设置，请重试",
+                    cause = error,
+                )
+            },
+        ) {
+            settingsMutex.withLock {
                 val current = preferencesDataStore.data.first().toAppSettings()
                 transform(current).andThen { next ->
                     preferencesDataStore.edit { values ->
@@ -82,8 +103,8 @@ class NativeSendPreferencesDataStore @Inject constructor(
                     }
                     Ok(value = Unit)
                 }
-            }.flatten()
-        }
+            }
+        }.flatten()
 
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(
         alias = this[alias] ?: android.os.Build.MODEL.ifBlank { "NativeSend" },

@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.Flow
 interface SettingPreferencesRepository {
     fun observeSettings(): Flow<AppSettings>
 
+    fun observeErrors(): Flow<SettingError>
+
     suspend fun syncSettings(
         transform: (AppSettings) -> Result<AppSettings, SettingError>,
     ): Result<Unit, SettingError>

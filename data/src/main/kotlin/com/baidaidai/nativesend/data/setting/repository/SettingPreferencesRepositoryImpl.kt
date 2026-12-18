@@ -14,6 +14,8 @@ class SettingPreferencesRepositoryImpl @Inject constructor(
 ) : SettingPreferencesRepository {
     override fun observeSettings() = nativeSendPreferencesDataStore.observeSettings()
 
+    override fun observeErrors() = nativeSendPreferencesDataStore.observeErrors()
+
     override suspend fun syncSettings(
         transform: (AppSettings) -> Result<AppSettings, SettingError>,
     ): Result<Unit, SettingError> =
