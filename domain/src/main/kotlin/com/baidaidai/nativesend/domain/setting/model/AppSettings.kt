@@ -13,6 +13,7 @@ package com.baidaidai.nativesend.domain.setting.model
  * @property isKeepScreenOnEnabled 应用界面可见时是否阻止屏幕自动休眠。
  * @property saveTreeUri 用户授权的文档树保存位置；为空时使用应用默认下载目录。
  * @property port 本机 LocalSend 监听端口，保存时要求位于 1024 至 65535。
+ * @property isHiddenFromRecents 是否隐藏本应用的最近任务卡片；不改变前台接收服务或自动保存偏好。
  */
 data class AppSettings(
     val alias: String = "NativeSend",
@@ -25,6 +26,7 @@ data class AppSettings(
     val isKeepScreenOnEnabled: Boolean = false,
     val saveTreeUri: String? = null,
     val port: Int = 53317,
+    val isHiddenFromRecents: Boolean = false,
 ) {
 
     /** 仅在用户显式开启自动保存时跳过审批，前台服务本身不授权接收。 */

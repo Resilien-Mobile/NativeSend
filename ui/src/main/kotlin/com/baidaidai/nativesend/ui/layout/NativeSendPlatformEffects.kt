@@ -66,6 +66,12 @@ fun NativeSendPlatformEffects(
         hostActivity = hostActivity,
     )
 
+    // 最近任务卡片显示与实际持久化偏好同步
+    NativeSendTaskVisibilityEffects(
+        nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+        hostActivity = hostActivity,
+    )
+
     // 权限请求状态
     var hasRequestedNetworkPermission by rememberSaveable {
 

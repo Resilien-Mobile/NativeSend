@@ -41,6 +41,15 @@ interface SettingScreenActions {
     )
 
     /**
+     * 同步最近任务卡片的显示偏好，实际任务标记由根布局的平台集成维护。
+     *
+     * @param isHiddenFromRecents 是否从最近任务列表隐藏应用；不改变前台接收服务或自动保存开关。
+     */
+    fun updateHiddenFromRecents(
+        isHiddenFromRecents: Boolean,
+    )
+
+    /**
      * 启用时发起通知权限检查，停用时直接保存接收完成通知开关。
      *
      * @param isReceiveNotificationEnabled 传 true 时先检查系统与频道通知授权，具备条件后保存；传 false 时直接关闭接收完成通知。

@@ -8,7 +8,7 @@ import com.baidaidai.nativesend.ui.components.common.settings.SettingsGroup
 import com.baidaidai.nativesend.ui.uistate.SettingScreenActions
 
 /**
- * 分别配置自动保存、持续监听和完成通知，后台监听不会强制开启自动保存。
+ * 分别配置自动保存、持续监听、最近任务显示及完成通知，各开关独立同步。
  *
  * @param appSettings 当前接收与通知偏好，自动保存关闭时前台弹窗确认、后台通知确认。
  * @param isForegroundServiceRunning 前台服务的实际运行状态，用于区分启动中与已常驻的说明文案。
@@ -61,6 +61,17 @@ fun ReceiveModeSettings(
                     },
                     checked = appSettings.isForegroundServiceEnabled,
                     onCheckedChange = settingScreenActions::updateForegroundServiceEnabled,
+                )
+
+            },
+            {
+
+                SettingSwitch(
+                    iconRes = R.drawable.material_symbols_smartphone,
+                    title = "隐藏后台任务",
+                    subtitle = "在最近任务列表隐藏应用，可从桌面或服务通知返回",
+                    checked = appSettings.isHiddenFromRecents,
+                    onCheckedChange = settingScreenActions::updateHiddenFromRecents,
                 )
 
             },

@@ -51,6 +51,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
     private val receiveEnabledKey = booleanPreferencesKey("receiving")
     private val autoSaveEnabledKey = booleanPreferencesKey("auto_save")
     private val foregroundServiceEnabledKey = booleanPreferencesKey("foreground_server")
+    private val hiddenFromRecentsKey = booleanPreferencesKey("hide_from_recents")
     private val receiveNotificationsEnabledKey = booleanPreferencesKey("receive_notifications")
     private val keepScreenOnEnabledKey = booleanPreferencesKey("screen_on")
     private val saveDirectoryUriKey = stringPreferencesKey("directory")
@@ -147,6 +148,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
                             values[receiveEnabledKey] = next.isReceiveEnabled
                             values[autoSaveEnabledKey] = next.isAutoSaveEnabled
                             values[foregroundServiceEnabledKey] = next.isForegroundServiceEnabled
+                            values[hiddenFromRecentsKey] = next.isHiddenFromRecents
                             values[receiveNotificationsEnabledKey] = next.isReceiveNotificationEnabled
                             values[keepScreenOnEnabledKey] = next.isKeepScreenOnEnabled
                             values[listenPortKey] = next.port
@@ -189,6 +191,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
         isReceiveEnabled = this[receiveEnabledKey] ?: true,
         isAutoSaveEnabled = this[autoSaveEnabledKey] ?: false,
         isForegroundServiceEnabled = this[foregroundServiceEnabledKey] ?: false,
+        isHiddenFromRecents = this[hiddenFromRecentsKey] ?: false,
         isReceiveNotificationEnabled = this[receiveNotificationsEnabledKey] ?: false,
         isKeepScreenOnEnabled = this[keepScreenOnEnabledKey] ?: false,
         saveTreeUri = this[saveDirectoryUriKey],

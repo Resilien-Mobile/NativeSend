@@ -25,12 +25,15 @@ import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -39,7 +42,7 @@ import kotlinx.coroutines.launch
 /**
  * 观察并同步设置偏好，协调系统授权回流和前台接收开关，独立发布设置与运行时错误。
  *
- * @param observeSettingsUseCase 提供持久化偏好流，转换为设置页面直接观察的 StateFlow。
+ * @param observeSettingsUseCase 提供持久化偏好流，用于设置页面 StateFlow 及任务隐藏开关的真实偏好订阅。
  * @param observeForegroundServiceStateUseCase 提供前台接收服务实际运行状态，与启用偏好分开展示。
  * @param observeRuntimeErrorUseCase 提供服务运行时错误，初始化后转发到设置页面的独立错误流。
  * @property syncSettingsUseCase 在最新偏好上执行原子变换、校验并持久化。
@@ -76,6 +79,15 @@ class NativeSendSettingScreenViewModel @Inject constructor(
             initialValue = AppSettings(),
         )
     val isForegroundServiceRunning: StateFlow<Boolean> = observeForegroundServiceStateUseCase()
+
+    // 任务可见性直接读取实际偏好，避免页面占位默认值短暂取消已保存的隐藏状态
+    val hiddenFromRecentsPreference: Flow<Boolean> = observeSettingsUseCase()
+        .map { appSettings ->
+
+            appSettings.isHiddenFromRecents
+
+        }
+        .distinctUntilChanged()
 
     // 独立错误事件
     private val mutableSettingScreenError = MutableSharedFlow<NativeSendError?>(replay = 1)
@@ -203,7 +215,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
 
         }
 
-    // 前台服务与接收通知开关
+    // 前台服务、最近任务与接收通知开关
     /**
      * 启用时请求必要系统授权，停用时直接同步前台接收服务开关。
      *
@@ -224,6 +236,20 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         }
 
     }
+
+    /**
+     * 原子保存最近任务隐藏偏好，由根布局同步系统任务标记；写入失败沿设置错误流上报。
+     *
+     * @param isHiddenFromRecents 是否隐藏最近任务卡片；只修改该偏好，不启停接收服务或调整自动保存。
+     */
+    override fun updateHiddenFromRecents(
+        isHiddenFromRecents: Boolean,
+    ) =
+        syncSettingPreferences { currentPreferences ->
+
+            currentPreferences.copy(isHiddenFromRecents = isHiddenFromRecents)
+
+        }
 
     /**
      * 启用时发起通知权限检查，停用时直接保存接收完成通知开关。
