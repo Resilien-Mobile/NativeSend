@@ -8,7 +8,8 @@
 - 通过系统文件选择器、照片选择器或 Android 分享菜单添加文件；可发送文字内容。
 - 默认在接收前逐次确认；可显式开启“自动保存文件”，直接接收并保存到指定目录。
 - 可显式开启“前台接收服务”，通过 Android 前台服务持续作为局域网接收端，退到后台也能确认接收或按自动保存偏好保存文件。
-- 可独立开启“接收完成通知”，每个成功保存的文件、图片或文本都会发出一条完成通知。
+- 可独立开启“隐藏后台任务”，在最近任务列表隐藏应用卡片，可通过桌面图标或前台服务通知返回。
+- 可独立开启“接收完成通知”，每个成功保存的文件、图片或文本都会发出一条完成通知，点按可打开已保存文件。
 - 前台收到文字后可在弹窗中复制完整内容，识别为受支持的链接时也可手动打开。
 - HTTPS 加密传输，使用本机持久证书及 SHA-256 证书指纹识别设备。
 - 流式读写文件，展示传输进度，支持取消；传输失败会清理未完成的接收文件。
@@ -43,11 +44,11 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 2. 首次启动按系统提示允许本地网络权限（Android 17+）；开启前台接收服务时可授予通知权限，以显示服务状态和停止按钮。
 3. 在“中控”页面点击分享内容卡片，选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
 4. 默认在接收设备确认请求；只有显式启用自动保存才跳过确认。传输过程中可查看进度和取消。
-5. 文件保存到指定目录，可通过接收完成通知直接打开。设置中可以修改接收目录和设备名称。
+5. 文件保存到指定目录，点按接收完成通知可打开已保存文件。设置中可以修改接收目录和设备名称。
 
 发现不到设备时，检查路由器的客户端隔离、防火墙以及两端端口设置。默认 UDP 组播为 `224.0.0.167:53317`，HTTPS 为 TCP `53317`。可使用手动连接指定 `IP:端口`。改变接收端口后，两端需使用匹配的发现配置或手动连接。
 
-默认目录在 Android 10+ 使用 MediaStore Downloads，无需广泛存储权限；Android 9 使用应用外部文件目录，可通过接收完成通知打开。使用自定义目录时由系统 Storage Access Framework 授予目录访问权。
+默认目录在 Android 10+ 使用 MediaStore Downloads，无需广泛存储权限；Android 9 使用应用外部文件目录。使用自定义目录时由系统 Storage Access Framework 授予目录访问权。
 
 ## 自动保存与前台接收服务
 
@@ -64,6 +65,8 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 服务通知显示接收状态、本机地址和传输进度，点按可打开应用，点按“停止服务”会关闭前台服务开关；应用已在后台时也会停止监听。普通切换应用不影响服务接收。系统强制停止应用或重启设备后，需要重新打开应用；没有增加开机自启。
 
+“隐藏后台任务”与前台接收服务排列在同一设置分组，默认关闭，保存到本机后随下次打开应用继续生效。开启后通过系统的 [AppTask 最近任务排除接口](https://developer.android.com/reference/android/app/ActivityManager.AppTask#setExcludeFromRecents(boolean)) 隐藏当前应用任务卡片；关闭后恢复显示。桌面入口和前台服务通知仍可用于返回应用，持续后台接收由“前台接收服务”开关控制。
+
 前台接收使用 Android 的 [`connectedDevice` 前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)。Android 13+ 即使未授予通知权限仍可运行前台服务，但状态会出现在系统任务管理器中，通知抽屉中的状态和停止按钮需要通知权限，详见 [Android 通知权限说明](https://developer.android.com/develop/ui/compose/notifications/notification-permission)。
 
 后台手动确认使用独立高重要性频道中的 `NotificationCompat.CallStyle` 来电样式，临时替换现有前台服务的常驻通知。系统显示的“拒绝”对应拒绝接收，“接听”对应接收内容；按钮图标和文案由系统提供，详见 [CallStyle 官方说明](https://developer.android.com/develop/ui/compose/notifications/call-style)。点击正文回到应用确认。回到前台、作出选择、发送方取消或请求超时后恢复普通服务通知。该通知不受“接收完成通知”开关控制；若系统通知权限或请求频道被禁用，请打开应用确认，应用不会自动接受，请求到期后拒绝。
@@ -78,7 +81,9 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 ## 接收完成通知
 
-“接收完成通知”位于同一个“接收与后台服务”分组中，默认关闭，与前台服务开关独立。开启后，每个成功保存的新接收项目会分别显示“收到文件”“收到图片”或“收到文本”，同时显示文件名和发送设备。多文件接收会保留各自的通知；点按通知会通过文件 URI 直接尝试打开已保存的本机文件。
+“接收完成通知”位于同一个“接收与后台服务”分组中，默认关闭，与前台服务开关独立。开启后，每个成功保存的新接收项目会分别显示“收到文件”“收到图片”或“收到文本”，同时显示文件名和发送设备。多文件接收会保留各自的通知；点按通知通过文件 URI 和实际 MIME 类型打开已保存文件，并向目标应用临时提供文件读取权限。
+
+通知入口直接使用 Activity `PendingIntent` 和系统打开方式选择器。每个文件使用独立标识，避免新文件的打开参数覆盖其他通知。
 
 Android 13+ 需要系统通知权限。拒绝授权后，开关会保持关闭并显示反馈；无法再次弹出授权框或接收通知频道被关闭时，开启操作会引导到对应系统通知设置，返回后具备通知权限才会启用。
 
@@ -118,7 +123,7 @@ HTTPS 客户端通过 Ktor Android 引擎复用本机持久化证书及 JCA KeyM
 
 `MainActivity` 在 `setContent` 中根据系统明暗选择官方 `lightColorScheme()` 或 `darkColorScheme()`，通过 `MaterialTheme` 包裹 `NativeSendLayout()`，并将分享 Intent 交给 Activity 作用域的中控 VM。`ui/layout/NativeSendLayout.kt` 保留唯一布局实现，通过默认 `viewModel<NativeSendHomeScreenViewModel>()` 和 `viewModel<NativeSendSettingScreenViewModel>()` 获取两个 Activity 作用域的 VM，集中承载 Navigation3、悬浮底部导航和 Material 3 `Scaffold`，页面使用普通单栏布局。底栏移植自 SuKisu Nova 的常规 Material 实现，封装为无状态的 `FloatingNavigationBar` / `FloatingNavigationBarItem`，继续使用现有 Material 3 依赖。选中项展开图标与文字，未选中项仅显示图标；安全区和留白位于胶囊背景之外。Layout 将 Scaffold 的 `contentPadding` 传给各 Screen，由 `ScreenContent` 管理页面内边距：顶部和左右安全区约束滚动视口，底部栏高度与原有留白加入可滚动内容，使内容能经过胶囊背后，末项仍可完整滚到栏上方；Snackbar 继续由 Scaffold 避开底栏。来源和许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。系统授权、文件选择器、通知设置、窗口与生命周期联动由同目录的 `NativeSendPlatformEffects.kt` 处理：文件与媒体选择回到中控 VM，目录选择、服务与通知授权回到设置 VM；授权流程标记通过 `rememberSaveable` 保留。状态栏和导航栏图标根据实际 `MaterialTheme` 颜色的亮度决定明暗。旧主题和动态配色偏好继续保留在领域模型与 DataStore 中，仅用于兼容已有数据，不驱动当前主题。
 
-导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `iconRes` 显示信息，无需转换枚举。中控和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知直接打开文件 URI。
+导航栈由 `NativeSendLayout` 独占，以 `HomeScreenKey` 初始化。底部导航直接使用 `NativeSendNavigationKey`，目的地 Key 同时提供 `title` 和 `iconRes` 显示信息，无需转换枚举。中控和设置为两个同级根页面：重复点击当前页不操作，切换其他页时先清空栈再加入目标，仅保留当前 Key；返回直接调用 `removeLastOrNull()`。分享内容加入待发送列表，不自动切换页面；接收完成通知通过文件 URI 打开已保存文件。
 
 两个页面使用 Material 3 Expressive `LargeFlexibleTopAppBar`，由 `NativeSendLayout` 在 `Scaffold.topBar` 中按当前导航 Key 统一加载。Layout 在 `key(currentNavigationKey)` 作用域中创建 `exitUntilCollapsedScrollBehavior()`，将其 `nestedScrollConnection` 接入 `Scaffold`，并把同一 `scrollBehavior` 传给当前页面的 `NecessaryComponents` 顶部栏。向上滚动时顶部栏折叠，内容回到顶部后下拉展开，并带有惯性吸附；切换同级页面时创建新的展开状态，与当前页面内容同步。顶部栏只接收并转交行为，页面仅保留原有滚动内容。
 

@@ -142,7 +142,7 @@ SettingPreferencesRepository
 
 根据实际修改的对象选择动词。`clearSelectedSendPeer()` 清空发送目标，`clearSelectedFiles()` 清空待发送文件列表，`clearMessage()` 清空提示，`clearError()` 发出清除错误的事件。`dismissDialog()` 关闭当前可见弹窗。`removeSelectedFile(id)` 只从待发送列表移除一项；删除磁盘上的文件使用 `delete` 命名。
 
-构建对象和执行操作也应区分。`createReceivedFileOpenIntent(receivedFileRecord)` 只构造用于打开已接收文件的 Intent，实际启动由平台处理；设备的网络注册入口使用 `registerPeer(address)`。
+构建对象和执行操作也应区分。`createReceivedFileOpenIntent(receivedFileRecord)` 只构造用于打开已保存文件的 Intent，实际启动由平台处理；设备的网络注册入口使用 `registerPeer(address)`。
 
 方法名应体现实际职责。中控的 `resolveSharedUris(sharedUris: List<String>)` 负责解析共享 URI 并准备待发送文件。`addCharacters(characters: String)` 负责将整段文字加入待发送内容，复数表示文字内容，不表示处理单个 `Char`。
 
