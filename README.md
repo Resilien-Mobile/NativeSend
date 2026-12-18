@@ -40,7 +40,7 @@ Release 构建启用 R8 优化，产物为 `app/build/outputs/apk/release/app-re
 
 1. 两台设备连接同一 Wi-Fi 或局域网，并打开 NativeSend / LocalSend。
 2. 首次启动按系统提示允许本地网络权限（Android 17+）；开启前台接收服务时可授予通知权限，以显示服务状态和停止按钮。
-3. 在“中控”页面选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
+3. 在“中控”页面点击分享内容卡片，选择文件、照片或输入文字，再选择附近设备；应用打开时即可接收文件，并显示在途传输进度。
 4. 默认在接收设备确认请求；启用自动保存或前台接收服务后，文件会直接保存。传输过程中可查看进度和取消。
 5. 文件保存到指定目录，可通过接收完成通知直接打开。设置中可以修改接收目录和设备名称。
 
@@ -90,9 +90,11 @@ Kotlin 自有 API 与 Compose 调用使用具名参数，多参数声明和调�
 
 设置行使用 Material 3 `ListItem` 的标题、说明、图标和尾部控件槽。每个分组按实际项目列表复用 RootLessStore 的 `getExpressiveListItemShape(index, list)`，单项为 16dp 圆角，首末项外侧为 16dp、内侧为 4dp，中间项为 4dp，项间留白 2dp。通用间距复用 `VerticalSpacer` 与 `HorizontalSpacer`；开关项由整行处理一次切换，尾部 `Switch` 不重复绑定事件。
 
-24 个通用图标使用用户提供的 SVG 转换为本地 VectorDrawable，位于 `ui/src/main/res/drawable/material_symbols_*.xml`，命名与 RootLessStore 一致。组件通过 `@DrawableRes iconRes` 和 `painterResource` 加载，继续由 Material 主题着色；前进箭头、发送和普通文件图标保留 RTL 自动镜像。项目不再依赖 `material-icons-extended`。
+通用图标使用用户提供的 SVG 转换为本地 VectorDrawable，位于 `ui/src/main/res/drawable/material_symbols_*.xml`，命名与 RootLessStore 一致。组件通过 `@DrawableRes iconRes` 和 `painterResource` 加载，继续由 Material 主题着色；前进箭头、发送和普通文件图标保留 RTL 自动镜像。项目不再依赖 `material-icons-extended`。
 
-UI 按页面划分状态、动作和平台事件。`NativeSendHomeScreenViewModel` 管理待发送文件/文字、设备发现和收发操作；`homeScreenUiState` 只保留刷新、网络权限及弹窗显示等布尔标志，`selectedFiles`、`selectedSendPeer`、`transferState`、`homeScreenPreferences` 和消息分别暴露独立流。`NativeSendSettingScreenViewModel` 负责原子同步偏好；`settingScreenUiState` 只保留弹窗显示标志，`settingScreenPreferences` 直接通过 `stateIn` 暴露，前台服务状态直接复用原有 StateFlow。两者分别提供 `HomeScreenActions` / `SettingScreenActions` 和各自的 `uiEffects`，互不持有对方。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
+分享内容使用普通卡片，文件、照片和文字三个入口在同一行排列。
+
+UI 按页面划分状态、动作和平台事件。`NativeSendHomeScreenViewModel` 管理待发送文件/文字、设备发现和收发操作；`homeScreenUiState` 只保留刷新、网络权限及弹窗显示等布尔标志，`selectedFiles`、`selectedSendPeer`、`transferState` 和消息分别暴露独立流。`NativeSendSettingScreenViewModel` 负责原子同步偏好；`settingScreenUiState` 只保留弹窗显示标志，`settingScreenPreferences` 直接通过 `stateIn` 暴露，前台服务状态直接复用原有 StateFlow。两者分别提供 `HomeScreenActions` / `SettingScreenActions` 和各自的 `uiEffects`，互不持有对方。应用与服务通过 Hilt 获取依赖。运行时协调器统一管理监听器生命周期。网络及文件读写在协程 IO 调度器执行，设置保存在 Preferences DataStore。网络层继续使用 OkHttp、NanoHTTPD 和 Bouncy Castle。
 
 错误处理沿用 RootLessStore：`FileError`、`TransferError`、`SettingError` 和 `RuntimeError` 实现领域 `NativeSendError` 接口，VM 通过 `homeScreenError` / `settingScreenError` 的独立 SharedFlow 发出错误，不进入 UiState。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集，更新本地 `currentError`，跨页面统一展示 `ExpressiveDialog`。错误弹窗只能点击“知道了”确认，由对应 VM 发出 `null` 关闭，外部点击和返回键不会关闭。发送和注册失败仅通过 Result 发出一次；监听启动及前台服务错误经运行时事件转发。错误确认后处理跨页接收请求，其余弹窗仅在所属页面显示；普通连接成功提示仍使用 Snackbar。
 
