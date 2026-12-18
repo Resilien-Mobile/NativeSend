@@ -7,8 +7,8 @@ package com.baidaidai.nativesend.domain.setting.model
  * @property themeMode 界面保存的系统跟随、亮色或暗色主题选择。
  * @property isDynamicColorEnabled 是否按系统动态配色生成界面色彩。
  * @property isReceiveEnabled 是否允许接收端接受新传输；关闭时不能维持前台接收偏好。
- * @property isAutoSaveEnabled 普通运行期间是否跳过接收审批并直接保存文件。
- * @property isForegroundServiceEnabled 用户显式启用的持续接收意愿；启用时强制自动保存，与系统实际服务状态分别记录。
+ * @property isAutoSaveEnabled 前台和后台是否跳过接收审批并直接保存内容；关闭时必须由用户接受或拒绝。
+ * @property isForegroundServiceEnabled 用户显式启用的持续监听意愿；不改变自动保存偏好，与系统实际服务状态分别记录。
  * @property isReceiveNotificationEnabled 文件、图片或文字成功保存后是否发布系统接收完成通知。
  * @property isKeepScreenOnEnabled 应用界面可见时是否阻止屏幕自动休眠。
  * @property saveTreeUri 用户授权的文档树保存位置；为空时使用应用默认下载目录。
@@ -27,7 +27,7 @@ data class AppSettings(
     val port: Int = 53317,
 ) {
 
-    /** 前台接收服务开启时强制直接保存，否则遵循用户的自动保存偏好。 */
-    val shouldSaveAutomatically: Boolean get() = isAutoSaveEnabled || isForegroundServiceEnabled
+    /** 仅在用户显式开启自动保存时跳过审批，前台服务本身不授权接收。 */
+    val shouldSaveAutomatically: Boolean get() = isAutoSaveEnabled
 
 }

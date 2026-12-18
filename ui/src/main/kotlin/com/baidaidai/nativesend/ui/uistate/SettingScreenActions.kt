@@ -23,9 +23,9 @@ interface SettingScreenActions {
     )
 
     /**
-     * 同步自动保存开关，前台服务的自动保存策略仍由领域设置决定。
+     * 同步独立的自动保存开关，前台与后台都遵循这一显式接收策略。
      *
-     * @param isAutoSaveEnabled 是否在普通接收模式自动保存；前台接收服务启用时实际自动保存仍保持开启。
+     * @param isAutoSaveEnabled 是否跳过逐次确认直接保存；前台接收服务开关不改变此偏好。
      */
     fun updateAutoSave(
         isAutoSaveEnabled: Boolean
