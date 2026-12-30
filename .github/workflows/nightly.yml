@@ -1,0 +1,123 @@
+name: NativeSend Nightly
+
+# 仅推送 v 开头的标签时发布，例如 v1.0.0-nightly。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+
+    # 删除标签也会触发 push 事件，跳过此类构建。
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Gradle 守护进程使用 JDK 25，domain 模块使用 JDK 21 工具链。
+      - name: Set up JDKs
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            21
+          cache: gradle
+
+      - name: Set up Android SDK and Gradle toolchains
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          printf '\norg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64\n' >> gradle.properties
+
+      # 只构建未签名的 Release APK，签名密钥仅在发布任务中使用。
+      - name: Build release APK
+        run: |
+          ./gradlew :app:assembleRelease
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/
+
+      # 优先读取 asset/markdown/nightly/<标签>.md，其次查找 release 目录。
+      # 如果两处都没有发布说明，发布时由 GitHub 自动生成。
+      - name: Collect release notes
+        run: |
+          for folder in nightly release; do
+            notes="asset/markdown/$folder/$GITHUB_REF_NAME.md"
+            if [[ -s "$notes" ]]; then
+              cp "$notes" dist/notes.md
+              break
+            fi
+          done
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-build
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    # 只有发布任务需要写入 GitHub Releases 的权限。
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-build
+
+      # 在 release 环境的 Secrets 中保存 Base64 编码的密钥库、别名和密码。
+      - name: Verify keystore and sign APK
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${RELEASE_KEYSTORE_BASE64:?Missing RELEASE_KEYSTORE_BASE64}"
+          : "${RELEASE_STORE_PASSWORD:?Missing RELEASE_STORE_PASSWORD}"
+          : "${RELEASE_KEY_ALIAS:?Missing RELEASE_KEY_ALIAS}"
+          : "${RELEASE_KEY_PASSWORD:?Missing RELEASE_KEY_PASSWORD}"
+
+          # 将密钥库还原到临时目录，步骤结束时清理，校验失败立即停止。
+          keystore="$(mktemp "$RUNNER_TEMP/nativesend.XXXXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset RELEASE_KEYSTORE_BASE64
+
+          # 更换密钥库时，用 shasum -a 256 NativeSend.jks 重新计算并更新此值。
+          readonly expected_sha256="3a2e708a9144ddb2892c4dab16dd88532615f8b1e67ad19518c1f304ede70e80"
+          if ! printf '%s  %s\n' "$expected_sha256" "$keystore" | sha256sum --check --strict --status; then
+            echo "::error::Release keystore SHA-256 mismatch"
+            exit 1
+          fi
+
+          # 使用 Android SDK 签名并验证最终 APK，密码通过环境变量传入。
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$keystore" --ks-key-alias "$RELEASE_KEY_ALIAS" \
+            --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+            --out NativeSend-nightly.apk app-release-unsigned.apk
+          "$signer" verify --verbose NativeSend-nightly.apk
+
+      # 使用触发工作流的标签创建预发行版，仅附加签名后的 APK。
+      - name: Publish Nightly
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          name: NativeSend Nightly ${{ github.ref_name }}
+          body_path: ${{ hashFiles('notes.md') != '' && 'notes.md' || '' }}
+          generate_release_notes: ${{ hashFiles('notes.md') == '' }}
+          files: NativeSend-nightly.apk
+          fail_on_unmatched_files: true
+          prerelease: true
