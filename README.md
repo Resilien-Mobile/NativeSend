@@ -1,7 +1,8 @@
 <h1 align="center">NativeSend</h1>
 
 <div align="center">
-  <a href="./asset/markdown/readme/README_zh-CN.md">本文中文版</a>
+  <a href="./asset/markdown/readme/README_zh-CN.md">本文中文版</a> ·
+  <a href="./GUIDE.zh-CN.md">中文使用与开发指南</a>
 </div>
 
 <p align="center">

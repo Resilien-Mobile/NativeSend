@@ -18,17 +18,21 @@ import com.baidaidai.nativesend.domain.error.NativeSendError
 import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
+import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.ui.uistate.HomeScreenDialog
 import com.baidaidai.nativesend.ui.uistate.HomeScreenUiEffect
 import com.baidaidai.nativesend.ui.uistate.ReceivedCharacters
 import com.baidaidai.nativesend.ui.uistate.ReceivedCharactersAction
 import com.baidaidai.nativesend.ui.uistate.ReceivedCharactersActionType
+import com.baidaidai.nativesend.ui.uistate.TransferSheetState
 import com.baidaidai.nativesend.ui.uistate.resolveIncomingCharactersUri
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlin.time.TimeSource
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -92,8 +96,12 @@ class NativeSendHomeScreenViewModel @Inject constructor(
 
     // 收发状态与发送目标
     val transferState = observeTransferStateUseCase()
-    private val mutableSelectedSendPeer = MutableStateFlow<Peer?>(value = null)
-    val selectedSendPeer = mutableSelectedSendPeer.asStateFlow()
+    private val mutableSendSheetState = MutableStateFlow<TransferSheetState?>(value = null)
+    val sendSheetState = mutableSendSheetState.asStateFlow()
+
+    // 只跟踪本机在面板上确认的接收批次，后台通知和自动保存不抢占界面。
+    private val mutableReceiveSheetState = MutableStateFlow<TransferSheetState?>(value = null)
+    val receiveSheetState = mutableReceiveSheetState.asStateFlow()
 
     // 当前展示的前台接收正文
     private val mutableReceivedCharacters = MutableStateFlow<ReceivedCharacters?>(value = null)
@@ -273,7 +281,7 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     }
 
     /**
-     * 打开弹窗前校验清单，不把空选择交给发送用例。
+     * 打开面板前校验清单，不把空选择交给发送用例。
      *
      * @return 当前非空的分享清单，未选择内容时发布提示并返回 null。
      */
@@ -293,26 +301,78 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     }
 
     /**
-     * 选择确认弹窗中的目标，保留已经打开的确认。
+     * 打开发送面板，保留该次确认的设备和文件快照。
      *
-     * @param peer 用户点选的附近设备。
+     * @param peer 用户点选的设备，重复点击不会替换已有面板。
      */
     fun selectSendPeer(
         peer: Peer,
     ) {
 
-        getSharedFilesForSending() ?: return
-        mutableSelectedSendPeer.compareAndSet(
+        val sharedFiles = getSharedFilesForSending() ?: return
+        mutableSendSheetState.compareAndSet(
             expect = null,
-            update = peer,
+            update = TransferSheetState(
+                direction = Direction.Send,
+                peer = peer,
+                sharedFiles = sharedFiles,
+            ),
         )
 
     }
 
-    /** 取消发送确认，已选文件继续保留。 */
-    fun clearSelectedSendPeer() {
+    // 收发面板的关闭与取消
+    /**
+     * 仅关闭发送确认或已完成的面板，忽略前一批动画结束后迟到的关闭请求。
+     *
+     * @param transferSheet 发出关闭动作的面板快照。
+     */
+    fun clearTransferSheet(
+        transferSheet: TransferSheetState,
+    ) {
 
-        mutableSelectedSendPeer.value = null
+        if (!transferSheet.canDismiss) return
+        removeMatchingSheet(transferSheet = transferSheet)
+
+    }
+
+    /**
+     * 仅取消用户眼前正在传输的批次，迟到的取消不会影响新会话。
+     *
+     * @param transferSheet 用户点击取消传输时的面板快照。
+     */
+    fun cancelSheetTransfer(
+        transferSheet: TransferSheetState,
+    ) {
+
+        val sessionId = transferSheet.sessionId ?: return
+        if (!transferSheet.isTransferring) return
+        if (removeMatchingSheet(transferSheet = transferSheet)) {
+
+            abortTransferUseCase(transferId = sessionId)
+
+        }
+
+    }
+
+    /** 按传输方向核对并移除面板，只有仍与用户操作的快照一致时才返回 true。 */
+    private fun removeMatchingSheet(
+        transferSheet: TransferSheetState,
+    ): Boolean {
+
+        val currentSheet = if (transferSheet.direction == Direction.Receive) {
+
+            mutableReceiveSheetState
+
+        } else {
+
+            mutableSendSheetState
+
+        }
+        return currentSheet.compareAndSet(
+            expect = transferSheet,
+            update = null,
+        )
 
     }
 
@@ -363,50 +423,153 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     }
 
     // 发送与接收控制
-    /**
-     * 读取当前已选内容并检查网络授权，关闭发送确认后启动发送用例，失败交给错误流。
-     *
-     * @param peer 本次接收设备，发送开始时使用当前已选文件的快照。
-     * @param pin 接收端要求的 PIN；未启用 PIN 时传 null，页面只允许输入至多 12 位数字。
-     */
-    fun sendSelectedFiles(
-        peer: Peer,
-        pin: String?,
-    ) {
+    /** 提交确认过的清单。仅整批成功才开始计时，拒绝和错误交给独立错误流。 */
+    fun sendSelectedFiles() {
 
-        val selectedSharedFiles = getSharedFilesForSending() ?: return
+        // 在启动协程前锁定当次确认，避免连续点击提交两次。
+        val confirmation = mutableSendSheetState.value ?: return
+        if (confirmation.isTransferring || confirmation.completedAt != null) return
         if (!ensureLocalNetworkPermission()) return
-        if (!mutableSelectedSendPeer.compareAndSet(expect = peer, update = null)) return
+        val pendingSend = confirmation.copy(isTransferring = true)
+        if (!mutableSendSheetState.compareAndSet(expect = confirmation, update = pendingSend)) return
+
         viewModelScope.launch {
 
-            sendFilesUseCase(
-                peer = peer,
-                files = selectedSharedFiles,
-                pin = pin,
-            )
-                .onErr { error ->
+            // 回调在 IO 线程登记批次，后续只接受该批次的进度和最终结果。
+            var sendingSheet = pendingSend
+            try {
 
-                    mutableHomeScreenError.emit(value = error)
+                sendFilesUseCase(
+                    peer = confirmation.peer,
+                    files = confirmation.sharedFiles,
+                    pin = null,
+                    onSessionStarted = { sessionId ->
 
-                }
+                        sendingSheet = pendingSend.copy(sessionId = sessionId)
+                        mutableSendSheetState.compareAndSet(
+                            expect = pendingSend,
+                            update = sendingSheet,
+                        )
+
+                    },
+                )
+                    .onOk {
+
+                        mutableSendSheetState.compareAndSet(
+                            expect = sendingSheet,
+                            update = confirmation.copy(completedAt = TimeSource.Monotonic.markNow()),
+                        )
+
+                    }
+                    .onErr { error ->
+
+                        if (mutableSendSheetState.value == sendingSheet) {
+
+                            mutableHomeScreenError.emit(value = error)
+
+                        }
+
+                    }
+
+            } finally {
+
+                // 探测期间切网可能直接取消协程，只移除仍属于本次发送的加载面板。
+                mutableSendSheetState.compareAndSet(
+                    expect = sendingSheet,
+                    update = null,
+                )
+
+            }
 
         }
 
     }
 
+    // 接收审批与批次结果
     /**
-     * 按 incomingRequestId 同意或拒绝当前接收申请，将用户选择交给接收用例。
+     * 仅响应仍在等待本机选择的申请。只有在面板上接受的批次才继续展示接收进度。
      *
-     * @param incomingRequestId 待审批接收申请的标识，用于将选择送回对应会话。
-     * @param isAccepted 用户确认接收时传 true；拒绝时传 false。
+     * @param incomingRequestId 当前面板绑定的本地申请标识，忽略超时或已替换的请求。
+     * @param isAccepted 点击接收时为 true，点击拒绝时为 false。
      */
     fun respondToRequest(
         incomingRequestId: String,
         isAccepted: Boolean,
-    ) = respondToTransferUseCase(
-        requestId = incomingRequestId,
-        isAccepted = isAccepted,
-    )
+    ) {
+
+        val request = transferState.value.incoming ?: return
+        if (request.id != incomingRequestId || mutableReceiveSheetState.value?.sessionId == request.id) return
+
+        // 新请求优先于上一批的完成提示。拒绝时不保留面板，也不产生接收记录。
+        val receivingSheet = if (isAccepted) {
+
+            TransferSheetState(
+                incomingRequest = request,
+                isTransferring = true,
+            )
+
+        } else {
+
+            null
+
+        }
+        mutableReceiveSheetState.value = receivingSheet
+        respondToTransferUseCase(
+            requestId = request.id,
+            isAccepted = isAccepted,
+        )
+        if (receivingSheet != null) observeReceiveCompletion(receivingSheet = receivingSheet)
+
+    }
+
+    /**
+     * 只等待一次批次终态，字节进度直接由界面观察记录。取消、失败和未能登记的请求不显示对勾。
+     *
+     * @param receivingSheet 确认时固定的清单和会话，迟到的结果不能覆盖新请求。
+     */
+    private fun observeReceiveCompletion(
+        receivingSheet: TransferSheetState,
+    ) {
+
+        val sessionId = receivingSheet.sessionId ?: return
+        viewModelScope.launch {
+
+            // 接收端在同一次状态更新中撤下审批并登记文件，不能将等待首个字节当作完成。
+            val finalState = transferState.first { snapshot ->
+
+                snapshot.incoming?.id != sessionId && snapshot.transfers.none { record ->
+
+                    record.sessionId == sessionId && record.status.isTransferActive()
+
+                }
+
+            }
+            val completedFileCount = finalState.transfers.count { record ->
+
+                record.sessionId == sessionId && record.direction == Direction.Receive &&
+                    record.status == TransferStatus.Completed
+
+            }
+            val completedSheet = if (completedFileCount == receivingSheet.sharedFiles.size) {
+
+                receivingSheet.copy(
+                    isTransferring = false,
+                    completedAt = TimeSource.Monotonic.markNow(),
+                )
+
+            } else {
+
+                null
+
+            }
+            mutableReceiveSheetState.compareAndSet(
+                expect = receivingSheet,
+                update = completedSheet,
+            )
+
+        }
+
+    }
 
     /**
      * 按 transferRecordId 请求中止对应传输，会话资源由传输层释放。
@@ -518,6 +681,13 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     ) {
 
         if (mutableReceivedCharacters.value?.transferRecordId != transferRecordId) return
+        // 正文弹窗已告知接收结果，不再展示同一批的完成对勾。
+        val completedSheet = mutableReceiveSheetState.value
+        if (completedSheet?.sessionId == transferRecordId.substringBefore(delimiter = ':')) {
+
+            clearTransferSheet(transferSheet = completedSheet)
+
+        }
         mutableReceivedCharacters.value = null
 
     }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,14 +34,16 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.baidaidai.nativesend.domain.error.NativeSendError
+import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.ui.component.common.FloatingNavigationBar
 import com.baidaidai.nativesend.ui.component.common.FloatingNavigationBarItem
 import com.baidaidai.nativesend.ui.component.common.ReceivedCharactersDialog
-import com.baidaidai.nativesend.ui.component.common.IncomingTransferDialog
+import com.baidaidai.nativesend.ui.component.common.TransferBottomSheet
+import com.baidaidai.nativesend.ui.component.common.TransferConfirmationButtons
 import com.baidaidai.nativesend.ui.component.common.WarningDialog
 import com.baidaidai.nativesend.ui.component.homeScreen.HomeScreenDialogs
 import com.baidaidai.nativesend.ui.component.homeScreen.HomeScreenTopAppBar
-import com.baidaidai.nativesend.ui.component.homeScreen.SendConfirmationDialog
+import com.baidaidai.nativesend.ui.component.homeScreen.ReceiveConfirmationContent
 import com.baidaidai.nativesend.ui.component.settingScreen.SettingScreenDialogs
 import com.baidaidai.nativesend.ui.component.settingScreen.SettingScreenTopAppBar
 import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
@@ -51,6 +54,7 @@ import com.baidaidai.nativesend.ui.navigation.nativeSendBackTransition
 import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
 import com.baidaidai.nativesend.ui.screen.HomeScreen
 import com.baidaidai.nativesend.ui.screen.SettingScreen
+import com.baidaidai.nativesend.ui.uistate.TransferSheetState
 
 /**
  * 统一持有导航、Scaffold 与顶栏滚动行为，主动收集两个页面的错误并承载全局确认弹窗。
@@ -84,8 +88,24 @@ fun NativeSendLayout(
 
     }
 
-    val selectedSendPeer by nativeSendHomeScreenViewModel.selectedSendPeer
+    // 面板位置只在绘制阶段读取，拖动不触发整页重组。
+    val sendSheetState by nativeSendHomeScreenViewModel.sendSheetState
         .collectAsStateWithLifecycle()
+    val receiveSheetState by nativeSendHomeScreenViewModel.receiveSheetState
+        .collectAsStateWithLifecycle()
+    val approvalSheet = remember(pendingRequest) {
+
+        pendingRequest?.let { request ->
+
+            TransferSheetState(
+                incomingRequest = request,
+                isTransferring = false,
+            )
+
+        }
+
+    }
+    var transferSheetExpansion by remember { mutableFloatStateOf(value = 0f) }
 
     // 全局收发确认与操作反馈
     val receivedCharacters by nativeSendHomeScreenViewModel.receivedCharacters
@@ -186,18 +206,51 @@ fun NativeSendLayout(
             isKeepScreenOnEnabled = settingScreenPreferences?.isKeepScreenOnEnabled == true,
         )
 
-        // 限时审批优先，临时弹窗按优先级依次显示。
+        // 限时审批优先。错误和已保存的文本暂时让其他面板退场，不丢失正在运行的批次。
         val incomingRequest = pendingRequest
         val pendingHomeError = homeScreenError
         val pendingSettingError = settingScreenError
         val currentReceivedCharacters = receivedCharacters
         val loadedSettings = settingScreenPreferences
-        val sendPeer = selectedSendPeer
+        val currentSheet = when {
+
+            approvalSheet != null -> {
+
+                approvalSheet
+
+            }
+            pendingHomeError != null || pendingSettingError != null || currentReceivedCharacters != null -> {
+
+                null
+
+            }
+            else -> {
+
+                receiveSheetState ?: sendSheetState
+
+            }
+
+        }
+
+        // 只处理面板背后的主界面，面板和其他弹窗始终清晰。
+        val backdrop = if (currentSheet == null) {
+
+            Modifier
+
+        } else {
+
+            Modifier.transferSheetBackdrop(
+                scrimColor = MaterialTheme.colorScheme.scrim,
+                expansion = { transferSheetExpansion },
+            )
+
+        }
 
         // 布局渲染
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
+                .then(other = backdrop)
                 .nestedScroll(
                     connection = topAppBarScrollBehavior.nestedScrollConnection,
                 ),
@@ -293,16 +346,68 @@ fun NativeSendLayout(
 
         }
 
-        // 确认当前请求后再处理错误、已保存的正文和用户打开的输入框。
+        // 同一接收批次从审批过渡到进度时保留面板位置，不沿用上一批的滚动与计时。
         when {
 
-            incomingRequest != null -> {
+            currentSheet != null -> {
 
-                IncomingTransferDialog(
-                    incomingRequest = incomingRequest,
-                    onRespondToRequest = nativeSendHomeScreenViewModel::respondToRequest,
-                    onCopyIncomingCharacters = nativeSendHomeScreenViewModel::copyIncomingCharacters,
-                )
+                val isReceiving = currentSheet.direction == Direction.Receive
+                val sessionId = currentSheet.sessionId
+                val transferRecords by remember(sessionId, currentSheet.direction, transferState) {
+
+                    derivedStateOf {
+
+                        if (sessionId == null) emptyList()
+                        else transferState.value.transfers.filter { record ->
+
+                            record.direction == currentSheet.direction && record.sessionId == sessionId
+
+                        }
+
+                    }
+
+                }
+                key(currentSheet.direction, sessionId.takeIf { isReceiving }) {
+
+                    TransferBottomSheet(
+                        transferSheetState = currentSheet,
+                        transferRecords = transferRecords,
+                        onCancelTransfer = {
+
+                            nativeSendHomeScreenViewModel.cancelSheetTransfer(transferSheet = currentSheet)
+
+                        },
+                        onDismiss = {
+
+                            nativeSendHomeScreenViewModel.clearTransferSheet(transferSheet = currentSheet)
+
+                        },
+                        onExpansionChanged = { transferSheetExpansion = it },
+                    ) { closeSheet, hideBeforeReject ->
+
+                        if (isReceiving && incomingRequest != null) {
+
+                            ReceiveConfirmationContent(
+                                incomingRequest = incomingRequest,
+                                hideBeforeReject = hideBeforeReject,
+                                onRespondToRequest = nativeSendHomeScreenViewModel::respondToRequest,
+                                onCopyIncomingCharacters = nativeSendHomeScreenViewModel::copyIncomingCharacters,
+                            )
+
+                        } else if (!isReceiving) {
+
+                            TransferConfirmationButtons(
+                                secondaryLabel = "取消",
+                                primaryLabel = "开始发送",
+                                onSecondaryClick = closeSheet,
+                                onPrimaryClick = nativeSendHomeScreenViewModel::sendSelectedFiles,
+                            )
+
+                        }
+
+                    }
+
+                }
 
             }
             pendingHomeError != null -> {
@@ -328,18 +433,6 @@ fun NativeSendLayout(
                     onCopyReceivedCharacters = nativeSendHomeScreenViewModel::copyReceivedCharacters,
                     onOpenReceivedUri = nativeSendHomeScreenViewModel::openReceivedUri,
                     onClearReceivedCharacters = nativeSendHomeScreenViewModel::clearReceivedCharacters,
-                )
-
-            }
-            sendPeer != null -> {
-
-                val selectedFiles by nativeSendHomeScreenViewModel.selectedFiles
-                    .collectAsStateWithLifecycle()
-                SendConfirmationDialog(
-                    selectedSendPeer = sendPeer,
-                    selectedFiles = selectedFiles,
-                    onSend = nativeSendHomeScreenViewModel::sendSelectedFiles,
-                    onDismiss = nativeSendHomeScreenViewModel::clearSelectedSendPeer,
                 )
 
             }
