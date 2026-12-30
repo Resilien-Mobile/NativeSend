@@ -1,6 +1,5 @@
 package com.baidaidai.nativesend.ui.components.common
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,13 +8,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -25,204 +17,202 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
+import com.baidaidai.nativesend.domain.transfer.model.TransferState
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
-import com.baidaidai.nativesend.ui.uistate.AppActions
-import com.baidaidai.nativesend.ui.uistate.AppUiState
-import java.text.DateFormat
-import java.util.Date
+import com.baidaidai.nativesend.ui.R
+import com.baidaidai.nativesend.ui.uistate.HomeScreenActions
 
+// 活动传输列表
+/**
+ * 从实时传输数据中筛选等待和传输中的记录，组合活动项目数量与进度卡片。
+ *
+ * @param transferState 实时传输数据，只将 Waiting 和 Transferring 记录作为活动项目展示。
+ * @param homeScreenActions 供每张活动卡片请求中止对应传输的用户动作接口。
+ */
 @Composable
-internal fun ActiveTransfers(
-    state: AppUiState,
-    actions: AppActions,
+fun ActiveTransferList(
+    transferState: TransferState,
+    homeScreenActions: HomeScreenActions,
 ) {
-    val active = state.transferState.transfers.filter {
+
+    val activeTransferRecords = transferState.transfers.filter {
+
         it.status == TransferStatus.Transferring ||
             it.status == TransferStatus.Waiting
+
     }
-    if (active.isNotEmpty()) {
+    if (activeTransferRecords.isNotEmpty()) {
+
         Column(verticalArrangement = Arrangement.spacedBy(space = 12.dp)) {
+
             SectionHeading(
                 number = null,
                 title = "正在传输",
-                trailing = "${active.size} 个项目",
+                trailingContent = {
+
+                    Text(
+                        text = "${activeTransferRecords.size} 个项目",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                },
             )
-            active.forEach {
-                TransferCard(
-                    record = it,
-                    actions = actions,
+            activeTransferRecords.forEach {
+
+                ActiveTransferCard(
+                    transferRecord = it,
+                    homeScreenActions = homeScreenActions,
                 )
+
             }
+
         }
+
     }
+
 }
 
+// 单项传输进度
+/**
+ * 展示一项传输的方向、对端、容量和进度，并提供中止该传输的操作。
+ *
+ * @param transferRecord 要展示的活动文件记录，提供方向、对端名称、总量与当前进度。
+ * @param homeScreenActions 用户点击取消按钮时接收该记录标识，并交传输层中止所属会话。
+ */
 @Composable
-internal fun TransferCard(
-    record: TransferRecord,
-    actions: AppActions,
+fun ActiveTransferCard(
+    transferRecord: TransferRecord,
+    homeScreenActions: HomeScreenActions,
 ) {
-    val active = record.status == TransferStatus.Waiting || record.status == TransferStatus.Transferring
-    val receivedUri = record.uri
-    val locale = LocalConfiguration.current.locales[0]
-    val color = when (record.status) {
-        TransferStatus.Completed -> MaterialTheme.colorScheme.primary
-        TransferStatus.Failed, TransferStatus.Rejected -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
+
     Surface(
         shape = RoundedCornerShape(size = 22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = Modifier.fillMaxWidth().then(
-            other = if (record.status == TransferStatus.Completed &&
-                receivedUri != null &&
-                record.direction == Direction.Receive
-            ) {
-                Modifier.clickable {
-                    actions.openFile(
-                        uri = receivedUri,
-                        mimeType = record.mimeType,
-                    )
-                }
-            } else {
-                Modifier
-            },
-        ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
+
         Column(
             modifier = Modifier.padding(all = 18.dp),
             verticalArrangement = Arrangement.spacedBy(space = 12.dp),
         ) {
+
             Row(verticalAlignment = Alignment.CenterVertically) {
+
                 IconTile(
-                    icon = if (record.direction ==
+                    iconRes = if (transferRecord.direction ==
                         Direction.Send
                     ) {
-                        Icons.Outlined.ArrowUpward
+
+                        R.drawable.material_symbols_arrow_upward
+
                     } else {
-                        Icons.Outlined.ArrowDownward
+
+                        R.drawable.material_symbols_arrow_downward
+
                     },
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.size(size = 42.dp),
                 )
                 Column(
-                    modifier = Modifier.weight(weight = 1f).padding(horizontal = 12.dp),
+                    modifier = Modifier
+                        .weight(weight = 1f)
+                        .padding(horizontal = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(space = 3.dp),
                 ) {
+
                     Text(
-                        text = record.fileName,
+                        text = transferRecord.fileName,
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${if (record.direction == Direction.Send) "发给" else "来自"} ${record.peerName}",
+                        text = "${if (transferRecord.direction == Direction.Send) "发给" else "来自"} ${transferRecord.peerName}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+
                 }
-                if (active) {
-                    IconButton(
-                        onClick = { actions.cancelTransfer(id = record.id) },
-                        modifier = Modifier.size(size = 40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "取消传输",
-                        )
-                    }
-                } else {
+                IconButton(
+                    onClick = {
+
+                        homeScreenActions.cancelTransfer(transferRecordId = transferRecord.id)
+
+                    },
+                    modifier = Modifier.size(size = 40.dp),
+                ) {
+
                     Icon(
-                        imageVector = if (record.status ==
-                            TransferStatus.Completed
-                        ) {
-                            Icons.Outlined.CheckCircle
-                        } else {
-                            Icons.Outlined.ErrorOutline
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(size = 20.dp),
-                        tint = color,
+                        painter = painterResource(id = R.drawable.material_symbols_close),
+                        contentDescription = "取消传输",
                     )
+
                 }
+
             }
-            if (active) {
-                LinearProgressIndicator(
-                    progress = { record.progress },
-                    modifier = Modifier.fillMaxWidth().height(height = 5.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
+            LinearProgressIndicator(
+                progress = {
+
+                    transferRecord.progress
+
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(height = 5.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+
                 Text(
-                    text = statusLabel(record = record),
+                    text = transferStatusLabel(transferRecord = transferRecord),
                     style = MaterialTheme.typography.labelMedium,
-                    color = color,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = if (active) {
-                        "${formatBytes(
-                            bytes = record.transferredBytes,
-                        )} / ${formatBytes(bytes = record.totalBytes)}"
-                    } else {
-                        formatBytes(bytes = record.totalBytes)
-                    },
+                    text = "${formatBytes(
+                        bytes = transferRecord.transferredBytes,
+                    )} / ${formatBytes(bytes = transferRecord.totalBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
             }
-            if (!active) {
-                Text(
-                    text = DateFormat.getDateTimeInstance(
-                        DateFormat.SHORT,
-                        DateFormat.SHORT,
-                        locale,
-                    ).format(Date(record.createdAt)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            record.error?.takeIf {
-                record.status == TransferStatus.Failed || record.status == TransferStatus.Rejected
-            }?.let {
-                Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (record.status == TransferStatus.Completed && receivedUri != null &&
-                record.direction == Direction.Receive
-            ) {
-                Text(
-                    text = "点击打开文件",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+
         }
+
     }
+
 }
 
-internal fun statusLabel(record: TransferRecord): String = when (record.status) {
-    TransferStatus.Waiting -> if (record.direction == Direction.Receive) "等待你的确认" else "等待对方确认"
-    TransferStatus.Transferring -> "传输中 · ${(record.progress * 100).toInt()}%"
+// 传输状态文案
+/**
+ * 根据传输状态、方向与进度生成界面文案，区分等待自己或等待对方确认。
+ *
+ * @param transferRecord 包含当前状态、收发方向和进度的记录，用于区分等待谁确认与传输百分比。
+ * @return 与当前方向、状态和传输进度对应的用户可见文案。
+ */
+fun transferStatusLabel(
+    transferRecord: TransferRecord
+): String = when (transferRecord.status) {
+
+    TransferStatus.Waiting -> if (transferRecord.direction == Direction.Receive) "等待你的确认" else "等待对方确认"
+    TransferStatus.Transferring -> "传输中 · ${(transferRecord.progress * 100).toInt()}%"
     TransferStatus.Completed -> "传输完成"
     TransferStatus.Rejected -> "对方已拒绝"
     TransferStatus.Cancelled -> "已取消"
     TransferStatus.Failed -> "传输失败"
+
 }
