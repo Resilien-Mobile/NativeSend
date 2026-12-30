@@ -65,6 +65,7 @@ fun HomeScreen(
                 nativeSendHomeScreenViewModel.showDialog(dialog = HomeScreenDialog.Text)
 
             },
+            onReadClipboard = nativeSendHomeScreenViewModel::readClipboard,
             onClearSelectedFiles = nativeSendHomeScreenViewModel::clearSelectedFiles,
             onRemoveSelectedFile = nativeSendHomeScreenViewModel::removeSelectedFile,
         )

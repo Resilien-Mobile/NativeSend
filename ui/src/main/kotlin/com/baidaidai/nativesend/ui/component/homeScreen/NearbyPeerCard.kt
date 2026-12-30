@@ -22,6 +22,7 @@ import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.ui.R
 import com.baidaidai.nativesend.ui.component.common.IconTile
 import com.baidaidai.nativesend.ui.component.common.resolvePeerIconResource
+import com.baidaidai.nativesend.ui.theme.homeCardColor
 
 /**
  * 展示附近设备的名称和机型，供用户选择发送目标。
@@ -43,7 +44,7 @@ fun NearbyPeerCard(
         onClick = onClick,
         enabled = canSend,
         shape = RoundedCornerShape(size = 24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = MaterialTheme.colorScheme.homeCardColor,
         modifier = modifier
     ) {
 

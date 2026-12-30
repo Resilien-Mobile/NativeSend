@@ -65,8 +65,10 @@ fun SettingScreen(
         FileAndDisplaySettings(
             receiveDirectory = receiveDirectoryLabel(uri = settingScreenPreferences.saveTreeUri),
             isKeepScreenOnEnabled = settingScreenPreferences.isKeepScreenOnEnabled,
+            isDynamicColorEnabled = settingScreenPreferences.isDynamicColorEnabled,
             onChooseReceiveDirectory = nativeSendSettingScreenViewModel::chooseReceiveDirectory,
             onKeepScreenOnChange = nativeSendSettingScreenViewModel::updateKeepScreenOn,
+            onDynamicColorEnabledChange = nativeSendSettingScreenViewModel::updateDynamicColorEnabled,
         )
 
         // 应用信息

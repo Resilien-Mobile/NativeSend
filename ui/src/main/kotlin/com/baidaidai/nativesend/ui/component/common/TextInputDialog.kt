@@ -1,18 +1,14 @@
 package com.baidaidai.nativesend.ui.component.common
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
@@ -63,43 +59,43 @@ fun TextInputDialog(
 ) {
 
     // 按标题保存的输入草稿
-    var inputText by rememberSaveable(dialogTitle) {
+    val inputState = key(dialogTitle) {
 
-        mutableStateOf(value = initialInput)
+        rememberTextFieldState(initialText = initialInput)
 
     }
-    // 输入校验与确认动作
-    AlertDialog(
+
+    // 校验与提交使用相同的文本，避免确认按钮与实际提交内容不一致。
+    val confirmedInput = inputState.text
+        .toString()
+        .trim()
+    ExpressiveDialog(
         onDismissRequest = onDismiss,
         title = {
 
             Text(text = dialogTitle)
 
         },
-        text = {
+        content = {
 
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = {
+            ExpressiveTextField(
+                textFieldState = inputState,
+                placeholder = placeholder,
+                maxInputLength = maxInputLength,
+                keyboardType = if (isNumericInput) KeyboardType.Number else KeyboardType.Text,
+                lineLimits = if (isMultilineInput) {
 
-                    inputText =
-                        if (isNumericInput) it
-                            .filter(predicate = Char::isDigit)
-                            .take(n = maxInputLength) else it.take(n = maxInputLength)
+                    TextFieldLineLimits.MultiLine(
+                        minHeightInLines = 5,
+                        maxHeightInLines = 10,
+                    )
+
+                } else {
+
+                    TextFieldLineLimits.SingleLine
 
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = {
-
-                    Text(text = placeholder)
-
-                },
-                singleLine = !isMultilineInput,
-                minLines = if (isMultilineInput) 5 else 1,
-                maxLines = if (isMultilineInput) 10 else 1,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (isNumericInput) KeyboardType.Number else KeyboardType.Text,
-                ),
+                modifier = Modifier.fillMaxWidth()
             )
 
         },
@@ -108,10 +104,10 @@ fun TextInputDialog(
             Button(
                 onClick = {
 
-                    onConfirm(inputText.trim())
+                    onConfirm(confirmedInput)
 
                 },
-                enabled = isInputValid(inputText.trim()),
+                enabled = isInputValid(confirmedInput),
             ) {
 
                 Text(text = confirmButtonText)

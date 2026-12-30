@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -21,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.ui.R
+import com.baidaidai.nativesend.ui.theme.homeCardColor
 
 /**
  * 展示中控的内容选择入口，调用方负责打开选择器或输入弹窗。
@@ -36,6 +38,7 @@ import com.baidaidai.nativesend.ui.R
  * @param modifier 应用于可点击卡片，卡片填满可用宽度。
  * @param title 内容类型的主文案，例如文件、照片或文字。
  * @param iconRes 代表内容类型的装饰图标资源，不重复朗读标题。
+ * @param shape 入口外形。在轮播内由调用方传入随滚动变化的遮罩形状。
  * @param onClick 用户点击入口时请求选择或输入对应内容。
  */
 @Composable
@@ -43,13 +46,14 @@ fun ShareContentPickerTile(
     modifier: Modifier = Modifier,
     title: String,
     @DrawableRes iconRes: Int,
+    shape: Shape = RoundedCornerShape(size = 24.dp),
     onClick: () -> Unit,
 ) {
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(size = 24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = shape,
+        color = MaterialTheme.colorScheme.homeCardColor,
         modifier = modifier
             .fillMaxWidth()
             .semantics { role = Role.Button }

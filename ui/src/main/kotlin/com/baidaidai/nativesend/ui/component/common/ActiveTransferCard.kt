@@ -25,6 +25,7 @@ import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.ui.R
+import com.baidaidai.nativesend.ui.theme.homeCardColor
 
 /**
  * 展示一项传输的方向、对端、容量和进度，并提供中止该传输的操作。
@@ -50,7 +51,7 @@ fun ActiveTransferCard(
 
     Surface(
         shape = RoundedCornerShape(size = 22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = MaterialTheme.colorScheme.homeCardColor,
         modifier = modifier.fillMaxWidth()
     ) {
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.baidaidai.nativesend.ui.component.common.VerticalSpacer
 import com.baidaidai.nativesend.ui.component.common.formatBytes
+import com.baidaidai.nativesend.ui.theme.homeCardColor
 
 /**
  * 展示待发送内容的总容量，并允许逐项移除或全部清空。
@@ -41,7 +42,7 @@ fun SelectedFileList(
 
     Surface(
         shape = RoundedCornerShape(size = 24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = MaterialTheme.colorScheme.homeCardColor,
         modifier = modifier
     ) {
 

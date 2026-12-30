@@ -1,5 +1,6 @@
 package com.baidaidai.nativesend.ui.layout
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +12,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +25,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.entryProvider
@@ -154,8 +159,24 @@ fun NativeSendLayout(
 
     }
 
-    // 使用系统明暗模式。
-    val colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+    // 系统配色变化时刷新色板，普通的页面重组复用当前色板。
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isDarkTheme = isSystemInDarkTheme()
+    val isDynamicColorEnabled = settingScreenPreferences?.isDynamicColorEnabled == true
+    val colorScheme = remember(context, configuration, isDarkTheme, isDynamicColorEnabled) {
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isDynamicColorEnabled) {
+
+            if (isDarkTheme) dynamicDarkColorScheme(context = context) else dynamicLightColorScheme(context = context)
+
+        } else {
+
+            if (isDarkTheme) darkColorScheme() else lightColorScheme()
+
+        }
+
+    }
     MaterialTheme(colorScheme = colorScheme) {
 
         // 平台集成

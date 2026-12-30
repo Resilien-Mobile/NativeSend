@@ -160,10 +160,20 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     /** 请求根布局打开照片与视频选择器，沿用系统的临时读取授权。 */
     fun pickMedia() = publishHomeScreenUiEffect(effect = HomeScreenUiEffect.PickMedia)
 
+    /** 仅在用户点击剪贴板入口时请求一次读取，结果加入待发送清单，仍需用户确认发送。 */
+    fun readClipboard() = publishHomeScreenUiEffect(effect = HomeScreenUiEffect.ReadClipboard)
+
+    /** 剪贴板为空或不含可分享内容时提示用户，保留已选项目。 */
+    fun reportEmptyClipboard() {
+
+        mutableHomeScreenMessage.value = "剪贴板中没有可分享的内容"
+
+    }
+
     /**
      * 解析并合并共享 URI，按来源去重；保留可用文件，并把解析失败发送到独立错误流。
      *
-     * @param sharedUris 系统选择器或外部分享提供的 URI 字符串；空列表不处理，重复来源只解析一次，读取失败通过错误流报告。
+     * @param sharedUris 系统选择器、剪贴板或外部分享提供的 URI 字符串；空列表不处理，重复来源只解析一次，读取失败通过错误流报告。
      */
     fun resolveSharedUris(
         sharedUris: List<String>
@@ -645,7 +655,7 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     /**
      * 把中控系统操作发送到缓冲事件队列，由根布局消费一次。
      *
-     * @param effect 待根布局执行的内容选择或网络授权请求，进入缓冲队列后由平台集成消费。
+     * @param effect 待根布局执行的内容选择、剪贴板读取或网络授权请求，进入缓冲队列后由平台集成消费。
      */
     private fun publishHomeScreenUiEffect(
         effect: HomeScreenUiEffect

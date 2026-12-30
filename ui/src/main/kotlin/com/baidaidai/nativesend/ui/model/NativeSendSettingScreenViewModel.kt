@@ -170,6 +170,19 @@ class NativeSendSettingScreenViewModel @Inject constructor(
 
         }
 
+    /**
+     * 保存取色偏好，根布局观察保存结果后统一更新页面与弹窗的配色。
+     *
+     * @param isDynamicColorEnabled 是否使用系统提供的动态配色。
+     */
+    fun updateDynamicColorEnabled(
+        isDynamicColorEnabled: Boolean,
+    ) = syncSettingPreferences { currentPreferences ->
+
+        currentPreferences.copy(isDynamicColorEnabled = isDynamicColorEnabled)
+
+    }
+
     // 前台服务、最近任务与接收通知开关
     /**
      * 启用时请求必要系统授权，停用时直接同步前台接收服务开关。
