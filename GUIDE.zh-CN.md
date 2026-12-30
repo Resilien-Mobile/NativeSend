@@ -25,11 +25,13 @@
 
 ## 构建与运行
 
-需要 JDK 21、Android SDK 37 和网络连接以下载 Gradle 依赖。最低支持 Android 9（API 28），目标版本为 Android 17（API 37）。本地 SDK 路径由 `local.properties` 配置。
+请安装 JDK 21 供 `domain` 模块编译使用。Gradle 守护进程使用 JDK 25，首次构建时可按 `gradle/gradle-daemon-jvm.properties` 中的地址下载。Nightly 工作流会预装这两个版本。
+
+构建需要 Android SDK 37 和网络连接以下载依赖。本地 SDK 路径由 `local.properties` 配置。最低支持 Android 9（API 28），目标版本为 Android 17（API 37）。
 
 Material 3 显式使用 `1.5.0`，以使用公开的 Expressive `LargeFlexibleTopAppBar` API。
 
-默认交付启用 R8 的 Release APK。项目根目录的 `NativeSend.jks` 使用别名 `NativeSend`，库密码和私钥密码均取自 `key.txt` 的单行内容。两份文件均不入库，请妥善备份，后续覆盖安装须使用相同签名。缺少签名材料的工作区仍可构建 Debug。
+默认交付启用 R8 的 Release APK。项目根目录的 `NativeSend.jks` 使用别名 `NativeSend`，库密码和私钥密码均取自 `key.txt` 的单行内容。两份文件均不入库，请妥善备份，后续覆盖安装须使用相同签名。缺少签名材料时，运行 `./gradlew :app:assembleRelease` 会生成 `app/build/outputs/apk/release/app-release-unsigned.apk`。Nightly 在发布任务中单独签名。
 
 ```bash
 python3 tools/verify_release.py
