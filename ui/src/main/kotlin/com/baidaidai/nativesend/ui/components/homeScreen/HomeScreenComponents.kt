@@ -100,22 +100,14 @@ fun NearbyPeerCard(
 
                     Icon(
                         painter = painterResource(
-                            id = if (peer.protocol == "https") {
-
-                                R.drawable.material_symbols_lock
-
-                            } else {
-
-                                R.drawable.material_symbols_wifi
-
-                            },
+                            id = R.drawable.material_symbols_wifi,
                         ),
                         contentDescription = null,
                         modifier = Modifier.size(size = 11.dp),
                         tint = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = if (peer.protocol == "https") "HTTPS 安全连接" else "HTTP 连接",
+                        text = "HTTP 连接",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )

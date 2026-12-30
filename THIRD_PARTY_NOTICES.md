@@ -3,7 +3,7 @@
 ## Ktor HTTP client and server
 
 NativeSend uses Ktor `3.6.3` for its HTTP transport: the Android client engine,
-the Netty server engine, and Ktor's core and streaming I/O modules. These are
+the CIO server engine, and Ktor's core and streaming I/O modules. These are
 library dependencies; NativeSend does not copy the Ktor implementation into its
 source tree.
 
@@ -11,20 +11,10 @@ source tree.
 - Version: `3.6.3`
 - License: [Apache License, version 2.0](https://github.com/ktorio/ktor/blob/3.6.3/LICENSE)
 
-## Netty HTTPS server engine
-
-The Ktor server engine uses Netty for HTTPS connections and streamed request
-processing. Its version is supplied by the Ktor dependency metadata.
-Android optimized builds also use `netty-tcnative-classes:2.0.86.Final` for the
-Java types referenced by Netty; no tcnative native binary is packaged.
-
-- Project: [Netty](https://github.com/netty/netty)
-- License: [Apache License, version 2.0](https://github.com/netty/netty/blob/netty-4.2.22.Final/LICENSE.txt)
-- Additional upstream notices: [Netty NOTICE.txt](https://github.com/netty/netty/blob/netty-4.2.22.Final/NOTICE.txt)
-
 ## SukiSU Nova Material floating bottom bar
 
-`ui/components/common/FloatingNavigationBar.kt` adapts the ordinary Material
+`ui/component/common/FloatingNavigationBar.kt` and the adjacent
+`FloatingNavigationBarItem.kt` adapt the ordinary Material
 bottom-bar branch and `FloatingNavItem` from SukiSU Nova's `BottomBarMaterial.kt`.
 
 - Project: [SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)
@@ -43,9 +33,12 @@ omitted.
 
 ## Google Material Design icons
 
-The `ui/src/main/res/drawable/material_symbols_*.xml` assets are converted from
-the user-supplied Google Material icon SVGs. They are distributed under the
-Apache License, version 2.0.
+The `ui/src/main/res/drawable/material_symbols_*.xml` assets include icons
+converted from user-supplied SVGs, the visibility and visibility-off vectors
+reused from RootLessStore, and the [palette](https://github.com/google/material-design-icons/blob/master/symbols/android/palette/materialsymbolsoutlined/palette_24px.xml)
+and [content paste](https://github.com/google/material-design-icons/blob/master/symbols/android/content_paste/materialsymbolsoutlined/content_paste_24px.xml) vectors
+from Google Material Symbols. They are distributed under the Apache License,
+version 2.0.
 
 - Project: [Google Material Design icons](https://github.com/google/material-design-icons)
 - License: [Material-Design-Icons-Apache-2.0.txt](ui/src/main/assets/licenses/Material-Design-Icons-Apache-2.0.txt),

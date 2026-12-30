@@ -89,15 +89,11 @@ fun HomeScreenDialogs(
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )
-                        if (selectedSendPeer.protocol == "http") {
-
-                            Text(
-                                text = "此设备使用 HTTP，传输内容不会加密。",
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-
-                        }
+                        Text(
+                            text = "此设备使用 HTTP，传输内容不会加密。",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         OutlinedTextField(
                             value = sendPin,
                             onValueChange = { value ->

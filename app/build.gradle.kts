@@ -71,8 +71,6 @@ android {
     }
     packaging {
 
-        resources.merges += "META-INF/io.netty.versions.properties"
-
         resources.excludes += setOf(
             "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
             "META-INF/DEPENDENCIES",

@@ -1,100 +1,89 @@
 package com.baidaidai.nativesend.data.transfer.network
 
-import com.baidaidai.nativesend.core.result.catchingResult
-import com.baidaidai.nativesend.domain.peer.model.Peer
-import com.baidaidai.nativesend.domain.transfer.error.TransferError
-import com.github.michaelbull.result.Result
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
-import java.security.SecureRandom
-import javax.net.ssl.SSLContext
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.prepareRequest
+import io.ktor.client.statement.HttpResponse
+import io.ktor.http.URLProtocol
+import java.io.Closeable
 import kotlinx.coroutines.cancel
 
+private const val CONNECTION_TIMEOUT_MILLIS = 5_000
+private const val SOCKET_TIMEOUT_MILLIS = 90_000
+
 /**
- * 使用 Android 的 JSSE 证书选择，兼容 LocalSend 的自签客户端证书。
- *
- * @param identity 本机持久身份，向需要客户端证书的 LocalSend 对端提供证书与握手签名私钥。
- * @param peer 连接目标身份；普通 HTTPS 请求以其已知指纹校验实际叶证书。
- * @param discovery true 用于首次发现，不预设指纹而记录实际证书；false 使用设备的已知指纹，非空时必须匹配。
+ * LocalSend 的 Android HTTP 客户端。禁止自动重定向，确保文件正文和会话令牌只发往选定设备。
+ * 同一轮监听复用一个客户端，独立撤销请求由调用方通过 use 管理。
  */
-internal class KtorLocalSendClient(
-    identity: LocalIdentity,
-    peer: Peer,
-    discovery: Boolean = false,
-) {
+internal class KtorLocalSendClient : Closeable {
 
-    // 对端身份与握手结果
-    private val peerCertificateVerifier = LocalSendPeerCertificateVerifier(
-        expectedCertificateFingerprint = if (discovery) "" else normalizedFingerprint(value = peer.fingerprint),
-    )
-    /** 最近一次通过本地叶证书校验的实际指纹；尚未验证到对端证书时为 null。 */
-    val peerCertificateFingerprint: String? get() = peerCertificateVerifier.peerCertificateFingerprint
-    private val peerTrustManager = LocalSendPeerTrustManager(peerCertificateVerifier = peerCertificateVerifier)
-    private val peerHostnameVerifier = LocalSendPeerHostnameVerifier(peerCertificateVerifier = peerCertificateVerifier)
+    // 传输总时长不设上限，连接和无数据活动的超时分别限制。
+    private val httpClient = HttpClient(engineFactory = Android) {
 
-    // TLS 与 HTTP 资源
-    private val peerTlsContext = SSLContext
-        .getInstance("TLS")
-        .apply {
+        engine {
 
-            init(
-                identity.keyManagers,
-                arrayOf(peerTrustManager),
-                SecureRandom(),
-            )
+            connectTimeout = CONNECTION_TIMEOUT_MILLIS
+            socketTimeout = SOCKET_TIMEOUT_MILLIS
 
         }
-    private val peerSocketFactory = LocalSendSocketFactory(platformSocketFactory = peerTlsContext.socketFactory)
-
-    val httpClient = HttpClient(engineFactory = Android) {
-
         expectSuccess = false
         followRedirects = false
         install(plugin = HttpTimeout) {
 
-            connectTimeoutMillis = 5_000
-            socketTimeoutMillis = 90_000
+            connectTimeoutMillis = CONNECTION_TIMEOUT_MILLIS.toLong()
+            socketTimeoutMillis = SOCKET_TIMEOUT_MILLIS.toLong()
             requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
-
-        }
-        engine {
-
-            connectTimeout = 5_000
-            socketTimeout = 90_000
-            sslManager = { connection ->
-
-                connection.sslSocketFactory = peerSocketFactory
-                connection.hostnameVerifier = peerHostnameVerifier
-
-            }
 
         }
 
     }
 
-    // 客户端资源释放
+    // HTTP 请求与响应所有权
     /**
-     * 取消正在进行的请求并关闭连接；关闭失败保留为领域错误交给引擎上报。
+     * 普通传输与独立撤销共用该入口，只发出明确指向 HTTP 的请求。
      *
-     * @return 请求协程取消且 HttpClient 成功关闭时为 Ok；关闭过程失败为保留 cause 的 Err，由拥有客户端的传输层处理。
+     * @param ResponseValue 响应回调读取并返回的结果类型。
+     * @param httpRequest 已配置好设备地址、端口和受控路由的 LocalSend 请求。
+     * @param readResponse 在响应有效期间消费状态或正文，不将响应流带出作用域。
+     * @return 回调返回值。请求失败由传输层转换为领域错误，协程取消继续传播。
      */
-    fun close(): Result<Unit, TransferError> =
-        catchingResult(
-            mapError = { error ->
+    suspend fun <ResponseValue> execute(
+        httpRequest: HttpRequestBuilder,
+        readResponse: suspend (HttpResponse) -> ResponseValue,
+    ): ResponseValue {
 
-                TransferError(
-                    message = "无法关闭局域网连接",
-                    cause = error,
-                )
+        require(httpRequest.url.protocol == URLProtocol.HTTP) {
 
-            },
-        ) {
+            "当前版本仅支持 HTTP 传输"
+
+        }
+        return httpClient
+            .prepareRequest(builder = httpRequest)
+            .execute { httpResponse ->
+
+                readResponse(httpResponse)
+
+            }
+
+    }
+
+    // 客户端资源释放
+    /** 先取消在途请求，再释放引擎；临时客户端由 use 关闭，共享客户端由传输层关闭。 */
+    override fun close() {
+
+        try {
 
             httpClient.coroutineContext.cancel()
+
+        } finally {
+
             httpClient.close()
 
         }
+
+    }
 
 }

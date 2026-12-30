@@ -38,10 +38,9 @@ import org.json.JSONObject
  *
  * @param context 提供内容解析器，用于上传时打开本地文件 URI；调用方应传应用 Context。
  * @param applicationScope 承载远端取消请求，使清理不依赖已经结束的单次发送协程。
- * @param protocolCodec 编码本机身份、文件清单及 LocalSend 路由。
- * @param httpTransport 执行带对端身份校验的 HTTP 请求，并管理客户端连接。
+ * @param protocolCodec 编码本机设备信息、文件清单及 LocalSend 路由。
+ * @param httpTransport 执行 HTTP 请求，并管理客户端连接。
  * @param transferStateStore 发布逐文件进度、完成状态及独立清理错误事件。
- * @param loadLocalCertificateFingerprint 每次记录注册结果时读取本机指纹，用于排除自身设备。
  */
 internal class LocalSendTransferSender(
     private val context: Context,
@@ -49,7 +48,6 @@ internal class LocalSendTransferSender(
     private val protocolCodec: LocalSendProtocolCodec,
     private val httpTransport: LocalSendHttpTransport,
     private val transferStateStore: LocalSendTransferStateStore,
-    private val loadLocalCertificateFingerprint: () -> String,
 ) {
 
     // 正在发送的批次
@@ -57,19 +55,21 @@ internal class LocalSendTransferSender(
 
     // 批次发送入口
     /**
-     * 按批次校验内容、确认目标、申请接收并串行上传，所有出口均清理本地会话。
+     * 按批次校验内容、申请接收并串行上传，所有出口均清理本地会话。
      *
      * 接收方未选择的文件记为拒绝并继续处理其余文件；实际上传失败会终止本批次。
      *
-     * @param targetPeer 用户选择的目标设备；HTTPS 指纹为空时先注册并记住握手得到的真实身份。
+     * @param targetPeer 用户选择的 HTTP 接收设备，使用发现或手动注册得到的地址和端口。
      * @param sharedFiles 本次发送的完整内容快照，不能为空且每项大小必须非负；被对端拒绝的项也保留在该清单中。
-     * @param receiverPin 接收方要求的 PIN；非空白时仅附加在 prepare-upload 协商请求中。
-     * @return 全部文件成功或对端返回 204 时为 Ok；参数无效、任一文件拒绝、取消或上传失败为 Err，并结束活动记录及清理会话。
+     * @param receiverPin 接收方要求的 PIN，非空白时仅附加在明文 HTTP 协商请求中。
+     * @param onSessionStarted 在 IO 线程发布等待记录后回调本地批次标识，用于关联进度和整批取消。
+     * @return 全部成功或对端返回 204 时为 Ok；校验失败、文件拒绝、用户取消或上传失败为 Err。父协程取消在清理后继续传播。
      */
     suspend fun sendFiles(
         targetPeer: Peer,
         sharedFiles: List<SharedFile>,
         receiverPin: String?,
+        onSessionStarted: (String) -> Unit,
     ): Result<Unit, TransferError> {
 
         validateSharedFiles(sharedFiles = sharedFiles)
@@ -89,29 +89,25 @@ internal class LocalSendTransferSender(
 
                 withContext(context = Dispatchers.IO) {
 
-                    resolveVerifiedTargetPeer(targetPeer = targetPeer)
-                        .andThen { verifiedTargetPeer ->
+                    val sendingSession = createOutgoingTransferSession(targetPeer = targetPeer)
+                    outgoingTransferSession = sendingSession
+                    createSendingTransferRecords(
+                        sendingSession = sendingSession,
+                        sharedFiles = sharedFiles,
+                    )
+                    onSessionStarted(sendingSession.localSessionId)
+                    requestFileTransferPreparation(
+                        sendingSession = sendingSession,
+                        sharedFiles = sharedFiles,
+                        receiverPin = receiverPin,
+                    )
+                        .andThen { preparation ->
 
-                            val sendingSession = createOutgoingTransferSession(targetPeer = verifiedTargetPeer)
-                            outgoingTransferSession = sendingSession
-                            createSendingTransferRecords(
+                            sendPreparedFiles(
                                 sendingSession = sendingSession,
                                 sharedFiles = sharedFiles,
+                                preparation = preparation,
                             )
-                            requestFileTransferPreparation(
-                                sendingSession = sendingSession,
-                                sharedFiles = sharedFiles,
-                                receiverPin = receiverPin,
-                            )
-                                .andThen { preparation ->
-
-                                    sendPreparedFiles(
-                                        sendingSession = sendingSession,
-                                        sharedFiles = sharedFiles,
-                                        preparation = preparation,
-                                    )
-
-                                }
 
                         }
 
@@ -221,37 +217,9 @@ internal class LocalSendTransferSender(
     }
 
     /**
-     * 对缺少 HTTPS 指纹的设备先注册，再记录真实证书对应的设备信息。
-     *
-     * @param targetPeer 待发送设备；仅 HTTPS 且缺少指纹时发起注册，其他设备保持原样。
-     * @return Ok 携带可继续发送的设备，注册成功还会更新发现列表；注册或身份校验失败为 Err。
-     */
-    private suspend fun resolveVerifiedTargetPeer(
-        targetPeer: Peer
-    ): Result<Peer, TransferError> =
-        if (targetPeer.protocol == "https" && targetPeer.fingerprint.isBlank()) {
-
-            httpTransport
-                .registerPeerWithDeviceInfo(targetPeer = targetPeer)
-                .onOk { verifiedTargetPeer ->
-
-                    transferStateStore.rememberDiscoveredPeer(
-                        discoveredPeer = verifiedTargetPeer,
-                        localCertificateFingerprint = loadLocalCertificateFingerprint(),
-                    )
-
-                }
-
-        } else {
-
-            Ok(value = targetPeer)
-
-        }
-
-    /**
      * 为本次发送分配本地批次 ID，并注册到可取消的发送会话集合。
      *
-     * @param targetPeer 已确认身份的接收设备，后续协商、上传及取消均使用该地址和指纹。
+     * @param targetPeer HTTP 接收设备，后续协商、上传及取消均使用该地址和端口。
      * @return 具有新 UUID 的本地会话；返回前已加入可取消会话集合，由发送入口最终移除。
      */
     private fun createOutgoingTransferSession(
@@ -677,7 +645,6 @@ internal class LocalSendTransferSender(
                 withContext(context = requestJob) {
 
                     httpTransport.executePeerRequest(
-                        targetPeer = sendingSession.targetPeer,
                         httpRequest = httpRequest,
                         readResponse = readResponse,
                     )
@@ -876,7 +843,6 @@ internal class LocalSendTransferSender(
 
             }
         httpTransport.executePeerCleanupRequest(
-            targetPeer = sendingSession.targetPeer,
             httpRequest = cancellationRequest,
         ) { httpResponse ->
 

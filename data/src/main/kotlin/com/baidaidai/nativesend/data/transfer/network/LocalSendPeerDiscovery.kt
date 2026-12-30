@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.peer.model.Peer
+import com.baidaidai.nativesend.domain.setting.model.DEFAULT_LISTEN_PORT
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
@@ -34,9 +35,8 @@ import org.json.JSONObject
  * @param context 取得应用 Context、连接管理器和 Wi-Fi 组播锁，不保留界面 Context。
  * @param applicationScope 作为每轮独立发现 SupervisorJob 的父作用域，引擎停止时会撤销该轮全部任务。
  * @param protocolCodec 编解码本机公告和对端设备身份，不处理文件正文。
- * @param httpTransport 接到请求回应的公告后注册设备，以实际握手身份完善发现信息。
+ * @param httpTransport 接到请求回应的公告后注册设备，以注册结果完善发现信息。
  * @param transferStateStore 更新设备列表、本机地址及独立发现错误事件。
- * @param loadLocalCertificateFingerprint 每次处理公告时读取本机指纹，排除自身发出的报文。
  * @param networkAddressResolver 查询当前 IPv4 地址及可参与组播的网卡，网络切换后重新计算。
  */
 internal class LocalSendPeerDiscovery(
@@ -45,7 +45,6 @@ internal class LocalSendPeerDiscovery(
     private val protocolCodec: LocalSendProtocolCodec,
     private val httpTransport: LocalSendHttpTransport,
     private val transferStateStore: LocalSendTransferStateStore,
-    private val loadLocalCertificateFingerprint: () -> String,
     private val networkAddressResolver: LocalNetworkAddressResolver,
 ) {
 
@@ -357,7 +356,7 @@ internal class LocalSendPeerDiscovery(
             val multicastSocket = MulticastSocket(null)
             discoveryMulticastSocket = multicastSocket
             multicastSocket.reuseAddress = true
-            multicastSocket.bind(InetSocketAddress(LOCAL_SEND_DISCOVERY_PORT))
+            multicastSocket.bind(InetSocketAddress(DEFAULT_LISTEN_PORT))
             multicastSocket.timeToLive = 1
             joinMulticastInterfaces(multicastSocket = multicastSocket)
                 .onOk {
@@ -399,7 +398,7 @@ internal class LocalSendPeerDiscovery(
         var firstJoinError: TransferError? = null
         val multicastGroupAddress = InetSocketAddress(
             LOCAL_SEND_MULTICAST_ADDRESS,
-            LOCAL_SEND_DISCOVERY_PORT,
+            DEFAULT_LISTEN_PORT,
         )
         networkAddressResolver
             .listMulticastNetworkInterfaces()
@@ -546,11 +545,10 @@ internal class LocalSendPeerDiscovery(
                 charset = Charsets.UTF_8,
             ),
         )
-        val remoteCertificateFingerprint = remoteDeviceInfo.optString("fingerprint")
-        val localCertificateFingerprint = loadLocalCertificateFingerprint()
-        if (remoteCertificateFingerprint.isBlank() ||
-            normalizedFingerprint(value = remoteCertificateFingerprint) == localCertificateFingerprint
-        ) {
+        // 不向仅提供其他协议的端点发起连接，也不将正常的不兼容公告报告为运行错误。
+        if (!protocolCodec.supportsHttp(deviceInfo = remoteDeviceInfo)) return
+        val remoteFingerprint = remoteDeviceInfo.optString("fingerprint")
+        if (remoteFingerprint.isBlank() || remoteFingerprint == transferStateStore.transferState.value.fingerprint) {
 
             return
 
@@ -565,7 +563,6 @@ internal class LocalSendPeerDiscovery(
             if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
             transferStateStore.rememberDiscoveredPeer(
                 discoveredPeer = discoveredPeer,
-                localCertificateFingerprint = localCertificateFingerprint,
             )
             if (remoteDeviceInfo.optBoolean(
                     "announce",
@@ -575,7 +572,6 @@ internal class LocalSendPeerDiscovery(
 
                 registerAnnouncingPeer(
                     discoveredPeer = discoveredPeer,
-                    localCertificateFingerprint = localCertificateFingerprint,
                     expectedDiscoveryGeneration = expectedDiscoveryGeneration,
                 )
 
@@ -586,15 +582,13 @@ internal class LocalSendPeerDiscovery(
     }
 
     /**
-     * 用 HTTP 交换实际设备证书信息；注册失败时通过 announce=false 的组播消息回退回复。
+     * 用 HTTP 交换设备信息；注册失败时通过 announce=false 的组播消息回退回复。
      *
-     * @param discoveredPeer 从公告解码的设备，以其地址发起 HTTP 注册，成功后用真实身份替换公告信息。
-     * @param localCertificateFingerprint 本次公告处理时读取的本机指纹，用于记录注册结果时继续排除自身。
+     * @param discoveredPeer 从公告解码的设备，以其地址发起 HTTP 注册，成功后用注册结果更新公告信息。
      * @param expectedDiscoveryGeneration 发起注册时的网络代次；注册完成后只允许当前代次更新列表或上报错误。
      */
     private fun registerAnnouncingPeer(
         discoveredPeer: Peer,
-        localCertificateFingerprint: String,
         expectedDiscoveryGeneration: Long,
     ) {
 
@@ -609,18 +603,14 @@ internal class LocalSendPeerDiscovery(
 
                     transferStateStore.rememberDiscoveredPeer(
                         discoveredPeer = registeredPeer,
-                        localCertificateFingerprint = localCertificateFingerprint,
                     )
 
                 }
 
             }
-            registrationResult.onErr { transferError ->
+            // 对方可能暂时无法接收 TCP。保留已发现的设备并以组播回应，避免每轮公告都打断用户。
+            registrationResult.onErr {
 
-                reportDiscoveryErrorIfCurrent(
-                    expectedDiscoveryGeneration = expectedDiscoveryGeneration,
-                    transferError = transferError,
-                )
                 announceLocalDevice(
                     expectedDiscoveryGeneration = expectedDiscoveryGeneration,
                     shouldRequestPeerResponses = false,
@@ -766,7 +756,7 @@ internal class LocalSendPeerDiscovery(
                                         announcementBytes,
                                         announcementBytes.size,
                                         multicastAddress,
-                                        LOCAL_SEND_DISCOVERY_PORT,
+                                        DEFAULT_LISTEN_PORT,
                                     ),
                                 )
 

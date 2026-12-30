@@ -1,6 +1,7 @@
 package com.baidaidai.nativesend.data.transfer.network
 
 import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.Direction
@@ -35,7 +36,6 @@ private val incomingChecksumPattern = Regex(pattern = "[0-9a-f]{64}")
  * @param transferStateStore 发布审批请求、逐文件记录、已收到文件和独立错误事件。
  * @param incomingFileWriter 在授权成功后流式保存正文并验证长度和校验值。
  * @param loadAppSettings 每次审批或接收策略检查时读取最新设置，支持运行中开关自动保存和接收。
- * @param loadLocalCertificateFingerprint 读取本机指纹，记住发送端信息时用于排除自身设备。
  */
 internal class LocalSendTransferReceiver(
     private val applicationScope: CoroutineScope,
@@ -43,10 +43,9 @@ internal class LocalSendTransferReceiver(
     private val transferStateStore: LocalSendTransferStateStore,
     private val incomingFileWriter: LocalSendIncomingFileWriter,
     private val loadAppSettings: () -> AppSettings,
-    private val loadLocalCertificateFingerprint: () -> String,
 ) {
 
-    // 会话注册、审批与单文件占用
+    // 会话锁串行化审批、批次登记与单文件占用，流读写和关闭均不持锁。
     private val receivingSessionLock = Any()
     private val receivingSessions = ConcurrentHashMap<String, IncomingTransferSession>()
     private var isAcceptingIncomingTransfers = true
@@ -74,17 +73,28 @@ internal class LocalSendTransferReceiver(
             )
 
         }
-        val receivingSession = decodeIncomingTransferSession(httpRequest = httpRequest)
+        // info.protocol 描述发送方自己的监听方式。当前请求已通过本机的 HTTP 端口到达。
+        val requestMetadata = protocolCodec.readRequestJson(httpRequest = httpRequest)
+        val sendingDeviceInfo = requestMetadata.getJSONObject("info")
+        val receivingSession = decodeIncomingTransferSession(
+            sendingPeer = protocolCodec.decodePeerInfo(
+                deviceInfo = sendingDeviceInfo,
+                remoteIpAddress = httpRequest.remoteIpAddress,
+            ),
+            rawFileMetadata = requestMetadata.getJSONObject("files"),
+        )
         publishReceivingSessionOrReject(receivingSession = receivingSession)
             ?.let { rejectionResponse ->
 
                 return rejectionResponse
 
             }
-        transferStateStore.rememberDiscoveredPeer(
-            discoveredPeer = receivingSession.sendingPeer,
-            localCertificateFingerprint = loadLocalCertificateFingerprint(),
-        )
+        // 只将允许 HTTP 回传的设备加入附近设备列表，不影响本次接收审批。
+        if (protocolCodec.supportsHttp(deviceInfo = sendingDeviceInfo)) {
+
+            transferStateStore.rememberDiscoveredPeer(discoveredPeer = receivingSession.sendingPeer)
+
+        }
         val isAccepted = awaitIncomingTransferApproval(receivingSession = receivingSession)
         if (!isAccepted || receivingSession.isCancelled.get() || !loadAppSettings()
                 .isReceiveEnabled) {
@@ -381,19 +391,15 @@ internal class LocalSendTransferReceiver(
     /**
      * 从有限 JSON 清单创建独立接收会话，源地址使用真实 HTTP 连接来源。
      *
-     * @param httpRequest 协商请求，正文须含 info 和 files；发送端地址采用连接来源，不信任正文中的 IP。
+     * @param sendingPeer 地址取自实际 HTTP 连接的发送设备。
+     * @param rawFileMetadata 协商请求中以文件标识为键的 files 对象。
      * @return 新的未登记接收会话，包含校验后的文件清单、可选摘要和每项独立的随机上传令牌。
      */
     private fun decodeIncomingTransferSession(
-        httpRequest: LocalSendHttpRequest
+        sendingPeer: Peer,
+        rawFileMetadata: JSONObject,
     ): IncomingTransferSession {
 
-        val requestMetadata = protocolCodec.readRequestJson(httpRequest = httpRequest)
-        val sendingPeer = protocolCodec.decodePeerInfo(
-            deviceInfo = requestMetadata.getJSONObject("info"),
-            remoteIpAddress = httpRequest.remoteIpAddress,
-        )
-        val rawFileMetadata = requestMetadata.getJSONObject("files")
         val sharedFiles = decodeIncomingSharedFiles(rawFileMetadata = rawFileMetadata)
         return IncomingTransferSession(
             sessionId = UUID
@@ -537,7 +543,10 @@ internal class LocalSendTransferReceiver(
             val fileMetadata = rawFileMetadata.getJSONObject(sharedFileId)
             if (fileMetadata.has("sha256") && !fileMetadata.isNull("sha256")) {
 
-                val expectedChecksum = normalizedFingerprint(value = fileMetadata.getString("sha256"))
+                val expectedChecksum = fileMetadata
+                    .getString("sha256")
+                    .replace(oldValue = ":", newValue = "")
+                    .lowercase()
                 require(incomingChecksumPattern.matches(input = expectedChecksum)) {
 
                     "校验值无效"

@@ -1,5 +1,10 @@
 package com.baidaidai.nativesend.domain.setting.model
 
+// 本机监听配置的输入约束和缺省值
+val validListenPorts = 1024..65535
+const val DEFAULT_LISTEN_PORT = 53317
+const val MAX_DEVICE_ALIAS_LENGTH = 40
+
 /**
  * 设备标识、接收策略及界面偏好的持久化配置。
  *
@@ -25,7 +30,7 @@ data class AppSettings(
     val isReceiveNotificationEnabled: Boolean = false,
     val isKeepScreenOnEnabled: Boolean = false,
     val saveTreeUri: String? = null,
-    val port: Int = 53317,
+    val port: Int = DEFAULT_LISTEN_PORT,
     val isHiddenFromRecents: Boolean = false,
 ) {
 

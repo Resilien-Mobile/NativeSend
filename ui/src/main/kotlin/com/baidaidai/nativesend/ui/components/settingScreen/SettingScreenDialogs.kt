@@ -95,7 +95,7 @@ fun SettingScreenDialogs(
                         text = "使用 Kotlin、Jetpack Compose 和 Material 3 构建，兼容 LocalSend v2 协议，在同一局域网中直接传输文件与文字。",
                     )
                     Text(
-                        text = "无需账号或云端。HTTPS 连接使用设备证书保护传输。",
+                        text = "无需账号或云端。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -30,11 +30,11 @@ internal class LocalSendTransferStateStore {
      * 发布监听器已启动的信息，保留现有设备和文件记录。
      *
      * @param localIpAddress 已成功启动监听的本机地址，写入可观察状态供界面展示。
-     * @param certificateFingerprint 本机证书指纹，发布给上层以识别当前服务身份。
+     * @param deviceFingerprint 本机随机标识，发布给上层以识别当前服务身份。
      */
     fun markServerStarted(
         localIpAddress: String,
-        certificateFingerprint: String,
+        deviceFingerprint: String,
     ) {
 
         mutableTransferState.update { transferState ->
@@ -42,7 +42,7 @@ internal class LocalSendTransferStateStore {
             transferState.copy(
                 isRunning = true,
                 localIp = localIpAddress,
-                fingerprint = certificateFingerprint,
+                fingerprint = deviceFingerprint,
             )
 
         }
@@ -125,18 +125,21 @@ internal class LocalSendTransferStateStore {
     }
 
     /**
-     * 按设备标识与地址消重并刷新设备列表，忽略本机证书指纹。
+     * 按设备标识与地址消重并刷新设备列表，忽略本机随机标识。
      *
      * @param discoveredPeer 新发现或注册成功的设备；同 ID 或同 IP/端口的旧条目被替换，并按名称重新排序。
-     * @param localCertificateFingerprint 已规范化的本机指纹，与对端指纹相同则忽略，防止把自身加入列表。
      */
     fun rememberDiscoveredPeer(
         discoveredPeer: Peer,
-        localCertificateFingerprint: String,
     ) {
 
-        if (normalizedFingerprint(value = discoveredPeer.fingerprint) == localCertificateFingerprint) return
         mutableTransferState.update { transferState ->
+
+            if (transferState.fingerprint.isNotBlank() && discoveredPeer.fingerprint == transferState.fingerprint) {
+
+                return@update transferState
+
+            }
 
             transferState.copy(
                 peers = (

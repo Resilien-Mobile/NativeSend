@@ -3,6 +3,7 @@ package com.baidaidai.nativesend.data.transfer.network
 import android.os.Build
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.setting.model.DEFAULT_LISTEN_PORT
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import io.ktor.http.URLBuilder
 import io.ktor.http.URLProtocol
@@ -14,18 +15,18 @@ import org.json.JSONObject
  * 编解码 LocalSend 的设备信息、文件清单和响应，不持有网络连接或传输会话。
  *
  * @param loadAppSettings 每次编码本机设备信息时读取最新别名与监听端口，避免持有过期配置。
- * @param loadLocalIdentity 取得本机证书指纹，首次需要时才触发身份加载。
+ * @param loadLocalDeviceFingerprint 读取当前安装的随机设备标识，供公告、注册及发送协商共用。
  */
 internal class LocalSendProtocolCodec(
     private val loadAppSettings: () -> AppSettings,
-    private val loadLocalIdentity: () -> LocalIdentity,
+    private val loadLocalDeviceFingerprint: () -> String,
 ) {
 
     // 设备身份编解码与路由
     /**
      * 根据最新偏好生成本机公告及协商请求使用的设备信息。
      *
-     * @return 含当前别名、带 Android 标记的设备型号、本机指纹、监听端口及 HTTPS 声明的标准 LocalSend 2.2 设备 JSON。
+     * @return 含当前别名、带 Android 标记的设备型号、本机标识、监听端口及 HTTP 声明的标准 LocalSend 2.2 设备 JSON。
      */
     fun createLocalDeviceInfo(): JSONObject {
 
@@ -49,8 +50,7 @@ internal class LocalSendProtocolCodec(
             )
             .put(
                 "fingerprint",
-                loadLocalIdentity()
-                    .fingerprint,
+                loadLocalDeviceFingerprint(),
             )
             .put(
                 "port",
@@ -58,7 +58,7 @@ internal class LocalSendProtocolCodec(
             )
             .put(
                 "protocol",
-                "https",
+                URLProtocol.HTTP.name,
             )
             .put(
                 "download",
@@ -68,30 +68,31 @@ internal class LocalSendProtocolCodec(
     }
 
     /**
+     * 检查公告或响应能否用于本版的 HTTP 请求。缺省协议沿用 HTTP，不改写显式声明的其他协议。
+     *
+     * @param deviceInfo 待解析的 LocalSend 设备元数据。
+     * @return 可以在明文模式访问该设备时为 true。
+     */
+    fun supportsHttp(
+        deviceInfo: JSONObject,
+    ): Boolean = deviceInfo
+        .optString("protocol", URLProtocol.HTTP.name)
+        .equals(other = URLProtocol.HTTP.name, ignoreCase = true)
+
+    /**
      * 解析远端设备字段，并以实际连接地址覆盖报文中的网络来源。
      *
      * @param deviceInfo 对端公告、info 或 register 返回的 JSON，字段缺失时采用协议默认值并限制文本长度。
      * @param remoteIpAddress UDP 或 HTTP 连接的实际来源地址，覆盖远端 JSON 中不可信的地址。
      * @param defaultPort JSON 未声明端口时的回退端口，最终端口须在 1 至 65535 范围内。
-     * @param defaultProtocol JSON 未声明协议时的回退值，最终仅允许 http 或 https。
-     * @return 根据校验后字段构造的设备信息；协议或端口无效时交由调用边界转换领域失败。
+     * @return 解析后的设备信息。作为回传目标前还需检查 [supportsHttp]，端口无效时由调用边界处理。
      */
     fun decodePeerInfo(
         deviceInfo: JSONObject,
         remoteIpAddress: String,
-        defaultPort: Int = LOCAL_SEND_DISCOVERY_PORT,
-        defaultProtocol: String = "https",
+        defaultPort: Int = DEFAULT_LISTEN_PORT,
     ): Peer {
 
-        val protocol = deviceInfo.optString(
-            "protocol",
-            defaultProtocol,
-        )
-        require(protocol == "https" || protocol == "http") {
-
-            "不支持的传输协议"
-
-        }
         val port = deviceInfo.optInt(
             "port",
             defaultPort,
@@ -113,7 +114,6 @@ internal class LocalSendProtocolCodec(
                 .take(n = 120),
             ip = remoteIpAddress,
             port = port,
-            protocol = protocol,
             deviceModel = deviceInfo
                 .optString("deviceModel")
                 .take(n = 120),
@@ -130,7 +130,7 @@ internal class LocalSendProtocolCodec(
     /**
      * 为指定设备构造协议路由，使用 URLBuilder 保留 IPv6 与参数编码规则。
      *
-     * @param targetPeer 目标协议、主机和监听端口，支持由 URLBuilder 编码的 IPv6 地址。
+     * @param targetPeer 目标主机和 HTTP 监听端口，支持由 URLBuilder 编码的 IPv6 地址。
      * @param routeName LocalSend v2 下的受控路由名称，例如 register、prepare-upload 或 upload，不含查询参数。
      * @return 指向目标设备 /api/localsend/v2/ 对应接口的 URL，尚不发起连接。
      */
@@ -140,7 +140,7 @@ internal class LocalSendProtocolCodec(
     ): Url = URLBuilder()
         .apply {
 
-            protocol = URLProtocol.createOrDefault(name = targetPeer.protocol)
+            protocol = URLProtocol.HTTP
             host = targetPeer.ip
             port = targetPeer.port
             encodedPath = "/api/localsend/v2/$routeName"
@@ -184,7 +184,7 @@ internal class LocalSendProtocolCodec(
 
                     it
                         .toByteArray(charset = Charsets.UTF_8)
-                        .size <= 16_384
+                        .size <= LOCAL_SEND_INLINE_CHARACTERS_MAX_BYTES
 
                 }
                 ?.let { previewText ->
