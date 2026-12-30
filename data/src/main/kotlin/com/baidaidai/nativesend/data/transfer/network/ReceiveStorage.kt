@@ -16,7 +16,7 @@ import com.github.michaelbull.result.Result
 import java.io.File
 
 /**
- * 按用户保存位置和 Android 版本创建接收目标；目标创建失败会回滚已获取的文件资源。
+ * 按用户保存位置和 Android 版本分配接收目标，写入和提交由目标的独占作用域负责。
  *
  * @param context 提供 ContentResolver、外部应用目录和 FileProvider authority，应使用应用 Context。
  */
@@ -26,12 +26,12 @@ internal class ReceiveStorage(
 
     // 接收目标选择与创建边界
     /**
-     * 创建尚未提交的接收目标，并将平台失败转换为传输领域错误。
+     * 创建尚未提交的接收目标。仅串行分配文件名和目标，避免并行上传时重名，不持锁写入正文。
      *
      * @param fileName 对方提供的名称，创建前移除路径和非法字符，各存储实现负责避免覆盖已有文件。
      * @param mimeType 文件内容类型，用于文档提供器和下载集合的元数据。
      * @param saveDirectoryUri 用户已授权的文档树 URI；null 时按 Android 版本使用系统下载集合或应用下载目录。
-     * @return Ok 携带尚未提交的文件目标及其关闭、提交和删除职责；创建失败为 Err，并回滚已取得的资源。
+     * @return Ok 携带必须由 use 管理的接收目标，关闭前未成功提交则回滚。分配失败为 Err。
      */
     @Synchronized
     fun createReceivedFileDestination(
@@ -40,11 +40,9 @@ internal class ReceiveStorage(
         saveDirectoryUri: String?,
     ): Result<ReceivedFileDestination, TransferError> {
 
-        val filePreparation = ReceivedFilePreparation()
         return catchingResult(
             mapError = { error ->
 
-                filePreparation.cleanupAfterFailure(failureCause = error)
                 TransferError(
                     message = "无法创建接收文件：${error.localizedMessage ?: "未知错误"}",
                     cause = error,
@@ -60,16 +58,13 @@ internal class ReceiveStorage(
                     fileName = safeReceivedFileName,
                     mimeType = mimeType,
                     saveDirectoryUri = saveDirectoryUri,
-                    filePreparation = filePreparation,
                 )
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> createMediaStoreDestination(
                     fileName = safeReceivedFileName,
                     mimeType = mimeType,
-                    filePreparation = filePreparation,
                 )
                 else -> createApplicationDownloadDestination(
                     fileName = safeReceivedFileName,
-                    filePreparation = filePreparation,
                 )
 
             }
@@ -85,14 +80,12 @@ internal class ReceiveStorage(
      * @param fileName 已净化的目标名称，发生重名时在扩展名前追加递增序号。
      * @param mimeType 传给文档提供器的内容类型，决定新文档元数据。
      * @param saveDirectoryUri 用户授权且可写的文档树 URI，不可用时由创建入口返回 Err。
-     * @param filePreparation 跟踪新文档删除动作和输出流，后续创建失败时回滚，不接管成功目标的生命周期。
-     * @return 已打开输出流的文档树目标，commit 无额外操作，失败回滚时删除新文档。
+     * @return 已分配的文档树目标，commit 无额外操作，失败回滚时删除新文档。
      */
     private fun createDocumentTreeDestination(
         fileName: String,
         mimeType: String,
         saveDirectoryUri: String,
-        filePreparation: ReceivedFilePreparation,
     ): ReceivedFileDestination {
 
         val resolver = context.contentResolver
@@ -130,28 +123,25 @@ internal class ReceiveStorage(
                 mimeType,
                 availableFileName,
             ) ?: error("无法在所选文件夹创建文件")
-        val deleteIncompleteFile = {
-
-            check(receivedDocumentFile.delete() || !receivedDocumentFile.exists()) {
-
-                "无法删除未完成的文件"
-
-            }
-
-        }
-        filePreparation.registerIncompleteFileDeletion(deleteIncompleteFile = deleteIncompleteFile)
-        val fileOutputStream = resolver.openOutputStream(
-            receivedDocumentFile.uri,
-            "w",
-        ) ?: error("无法写入所选文件夹")
-        filePreparation.registerOutputStream(outputStream = fileOutputStream)
         return ReceivedFileDestination(
             destinationUri = receivedDocumentFile.uri,
-            outputStream = fileOutputStream,
-            commitReceivedFile = {
+            openOutputStream = {
+
+                resolver.openOutputStream(
+                    receivedDocumentFile.uri,
+                    "w",
+                ) ?: error("无法写入所选文件夹")
 
             },
-            deleteIncompleteFile = deleteIncompleteFile,
+            deleteIncompleteFile = {
+
+                check(receivedDocumentFile.delete() || !receivedDocumentFile.exists()) {
+
+                    "无法删除未完成的文件"
+
+                }
+
+            },
         )
 
     }
@@ -162,14 +152,12 @@ internal class ReceiveStorage(
      *
      * @param fileName 已净化的下载项显示名称，存入 Download/NativeSend。
      * @param mimeType 写入系统下载集合的内容类型。
-     * @param filePreparation 登记已插入项的删除动作和已打开输出流，创建失败时清理。
      * @return IS_PENDING 为 1 的新下载目标；提交后解除 pending，使完整文件对外可见。
      */
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun createMediaStoreDestination(
         fileName: String,
         mimeType: String,
-        filePreparation: ReceivedFilePreparation,
     ): ReceivedFileDestination {
 
         val resolver = context.contentResolver
@@ -202,24 +190,25 @@ internal class ReceiveStorage(
                 values,
             )
                 ?: error("无法创建下载文件")
-        val deleteIncompleteFile = {
-
-            deleteMediaStoreIncompleteFile(
-                contentResolver = resolver,
-                destinationUri = uri,
-            )
-
-        }
-        filePreparation.registerIncompleteFileDeletion(deleteIncompleteFile = deleteIncompleteFile)
-        val fileOutputStream = resolver.openOutputStream(
-            uri,
-            "w",
-        ) ?: error("无法写入下载文件")
-        filePreparation.registerOutputStream(outputStream = fileOutputStream)
         return ReceivedFileDestination(
             destinationUri = uri,
-            outputStream = fileOutputStream,
-            commitReceivedFile = {
+            openOutputStream = {
+
+                resolver.openOutputStream(
+                    uri,
+                    "w",
+                ) ?: error("无法写入下载文件")
+
+            },
+            deleteIncompleteFile = {
+
+                deleteMediaStoreIncompleteFile(
+                    contentResolver = resolver,
+                    destinationUri = uri,
+                )
+
+            },
+            publishReceivedFile = {
 
                 val committedDownloadCount = resolver.update(
                     uri,
@@ -242,7 +231,6 @@ internal class ReceiveStorage(
                 }
 
             },
-            deleteIncompleteFile = deleteIncompleteFile,
         )
 
     }
@@ -252,66 +240,63 @@ internal class ReceiveStorage(
      * 在 Android 9 的应用下载目录分配不重名文件，并生成可授予读取权限的 FileProvider 地址。
      *
      * @param fileName 已净化名称，Android 9 应用专属下载目录重名时追加前缀序号。
-     * @param filePreparation 登记本地文件删除动作及输出流，FileProvider 地址生成等后续步骤失败时统一回滚。
      * @return 带可授予文件读取权限的 FileProvider 目标，成功提交无需额外平台操作。
      */
     private fun createApplicationDownloadDestination(
         fileName: String,
-        filePreparation: ReceivedFilePreparation,
     ): ReceivedFileDestination {
 
         // Android 9：通过 FileProvider 暴露应用专属下载目录，无需存储权限。
-        val directory =
-            File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                "NativeSend",
-            )
-                .apply {
+        val downloadsDirectory = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)) {
 
-                    mkdirs()
-
-                }
-        var file =
-            File(
-                directory,
-                fileName,
-            )
-        var duplicateFileIndex = 1
-        while (file.exists()) {
-
-            file =
-                File(
-                    directory,
-                    "${duplicateFileIndex++}-$fileName",
-                )
+            "应用下载目录不可用"
 
         }
-        val deleteIncompleteFile = {
+        val receiveDirectory = File(
+            downloadsDirectory,
+            "NativeSend",
+        )
+        check(receiveDirectory.isDirectory || receiveDirectory.mkdirs()) {
 
-            check(file.delete() || !file.exists()) {
-
-                "无法删除未完成的文件 ${file.name}"
-
-            }
+            "无法创建应用接收目录"
 
         }
-        filePreparation.registerIncompleteFileDeletion(deleteIncompleteFile = deleteIncompleteFile)
-        val fileOutputStream = file.outputStream()
-        filePreparation.registerOutputStream(outputStream = fileOutputStream)
-        val uri =
-            FileProvider.getUriForFile(
+
+        // 先解析可分享的 URI，再原子占用文件名，避免地址解析失败遗留文件或并发覆盖。
+        var duplicateFileIndex = 0
+        while (true) {
+
+            val availableFileName = if (duplicateFileIndex == 0) fileName else "$duplicateFileIndex-$fileName"
+            val receivedFile = File(
+                receiveDirectory,
+                availableFileName,
+            )
+            val destinationUri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.files",
-                file,
+                receivedFile,
             )
-        return ReceivedFileDestination(
-            destinationUri = uri,
-            outputStream = fileOutputStream,
-            commitReceivedFile = {
+            if (!receivedFile.createNewFile()) {
 
-            },
-            deleteIncompleteFile = deleteIncompleteFile,
-        )
+                duplicateFileIndex++
+                continue
+
+            }
+            return ReceivedFileDestination(
+                destinationUri = destinationUri,
+                openOutputStream = receivedFile::outputStream,
+                deleteIncompleteFile = {
+
+                    check(receivedFile.delete() || !receivedFile.exists()) {
+
+                        "无法删除未完成的文件 ${receivedFile.name}"
+
+                    }
+
+                },
+            )
+
+        }
 
     }
 

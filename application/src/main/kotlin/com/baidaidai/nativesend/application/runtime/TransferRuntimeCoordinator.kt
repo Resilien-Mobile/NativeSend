@@ -55,6 +55,7 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val hasInitializedRuntime = AtomicBoolean(false)
     private val applicationVisibilityState = MutableStateFlow(false)
     private val localNetworkPermissionState = MutableStateFlow(foregroundServiceGateway.hasNetworkPermission())
+    val hasLocalNetworkPermission = localNetworkPermissionState.asStateFlow()
     private val runtimeReconciliationRevision = MutableStateFlow(0L)
 
     // 前台服务与监听器状态
@@ -115,15 +116,15 @@ class TransferRuntimeCoordinator @Inject constructor(
     }
 
     /**
-     * 同步本地网络权限结果；权限丢失时协调器会关闭接收与前台服务。
+     * 以平台当前授权刷新监听策略，避免界面与服务分别保存授权副本。
      *
-     * @param hasLocalNetworkPermission 当前系统要求的本地网络授权是否满足；false 会阻止或终止监听与持续服务。
+     * @return 本次查询是否允许使用局域网。授权丢失时协调器停止监听与前台服务。
      */
-    fun syncLocalNetworkPermission(
-        hasLocalNetworkPermission: Boolean
-    ) {
+    fun syncLocalNetworkPermission(): Boolean {
 
-        localNetworkPermissionState.value = hasLocalNetworkPermission
+        val isGranted = foregroundServiceGateway.hasNetworkPermission()
+        localNetworkPermissionState.value = isGranted
+        return isGranted
 
     }
 
@@ -163,11 +164,8 @@ class TransferRuntimeCoordinator @Inject constructor(
         error: NativeSendError,
     ) {
 
-        applicationScope.launch {
-
-            pendingRuntimeErrors.send(element = error)
-
-        }
+        // 进程级无界队列不主动关闭，调用线程可以直接按顺序提交错误。
+        pendingRuntimeErrors.trySend(element = error)
 
     }
 
@@ -321,7 +319,7 @@ class TransferRuntimeCoordinator @Inject constructor(
     /**
      * 根据一次完整快照同步接收配置、前台服务及监听器，避免页面各自持有服务生命周期。
      *
-     * @param transferRuntimeRequest 同一轮合并得到的完整运行条件；端口改变、权限丢失和服务偏好变化均以此快照处理。
+     * @param transferRuntimeRequest 同一轮合并得到的完整运行条件，包含网络配置、权限、服务偏好与可见性。
      */
     private suspend fun syncTransferRuntimeWithLifecycle(
         transferRuntimeRequest: TransferRuntimeRequest
@@ -329,12 +327,13 @@ class TransferRuntimeCoordinator @Inject constructor(
 
         val appSettings = transferRuntimeRequest.appSettings
         if (transferRuntimeRequest.isForegroundServiceRunning) isForegroundServiceStartRequested = false
-        if (transferGateway
-                .observeTransferState()
-                .value
-                .isRunning && listeningPort != appSettings.port) {
 
-            transferGateway.stop()
+        // 端口改变时先释放旧连接，再按当前权限和生命周期决定是否重新监听。
+        if (listeningPort != null &&
+            listeningPort != appSettings.port
+        ) {
+
+            stopTransferListener()
 
         }
         transferGateway.syncSettings(settings = appSettings)
@@ -432,9 +431,9 @@ class TransferRuntimeCoordinator @Inject constructor(
     // 接收监听器启动与停止
 
     /**
-     * 启动接收监听器，记录实际成功监听的端口，并将失败交给全局错误队列。
+     * 启动接收监听器，记录成功启动的网络配置，并将失败交给全局错误队列。
      *
-     * @param appSettings 本轮监听使用的设备公告与接收策略；仅在底层确认运行后记住该快照中的端口。
+     * @param appSettings 本轮监听使用的完整偏好，仅在底层确认运行后记录监听端口。
      */
     private suspend fun startTransferListener(
         appSettings: AppSettings
@@ -463,7 +462,7 @@ class TransferRuntimeCoordinator @Inject constructor(
 
     }
 
-    /** 关闭接收监听器并清除当前监听端口记录。 */
+    /** 关闭接收监听器并清除已启动的网络配置。 */
     private fun stopTransferListener() {
 
         transferGateway.stop()

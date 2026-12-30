@@ -628,7 +628,7 @@ class NativeSendHomeScreenViewModel @Inject constructor(
             it.copy(hasLocalNetworkPermission = isGranted)
 
         }
-        syncNetworkPermissionUseCase(isGranted = isGranted)
+        syncNetworkPermissionUseCase()
 
     }
 

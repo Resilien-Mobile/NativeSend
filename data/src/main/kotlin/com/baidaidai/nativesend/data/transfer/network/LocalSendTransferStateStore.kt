@@ -2,7 +2,9 @@ package com.baidaidai.nativesend.data.transfer.network
 
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
+import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
+import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferState
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
@@ -11,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+
+private const val MAX_RECENT_TRANSFER_RECORDS = 500
 
 /** 原子维护设备、审批与传输记录，并单独发布接收完成和领域错误事件。 */
 internal class LocalSendTransferStateStore {
@@ -54,11 +58,9 @@ internal class LocalSendTransferStateStore {
 
         mutableTransferState.update { transferState ->
 
-            transferState.copy(
-                isRunning = false,
-                peers = emptyList(),
-                incoming = null,
-                transfers = transferState.transfers.map { transferRecord ->
+            val stoppedTransfers = transferState.transfers
+                .take(n = MAX_RECENT_TRANSFER_RECORDS)
+                .map { transferRecord ->
 
                     if (transferRecord.status.isTransferActive()) {
 
@@ -70,7 +72,12 @@ internal class LocalSendTransferStateStore {
 
                     }
 
-                },
+                }
+            transferState.copy(
+                isRunning = false,
+                peers = emptyList(),
+                incoming = null,
+                transfers = stoppedTransfers,
             )
 
         }
@@ -201,19 +208,50 @@ internal class LocalSendTransferStateStore {
 
     }
 
-    // 逐文件记录与进度
+    // 批次登记与逐文件进度
     /**
-     * 将新记录放到列表前方，并将内存记录数量限制为 500 条。
+     * 一次发布同一批次的等待记录，保留对端快照和原有的最新记录优先顺序。
+     * 先构造不可变快照再更新，避免状态重试时更改创建时间或暴露只登记了一半的批次。
      *
-     * @param transferRecord 刚创建的文件等待记录，插入列表首部；超出 500 条时丢弃末尾旧记录。
+     * @param sessionId 本地收发会话 ID，与文件 ID 共同定位单条记录。
+     * @param peer 传输对端，记录其名称、平台和设备形态供通知使用。
+     * @param direction 本机参与该批次的方向。
+     * @param sharedFiles 已通过协商或发送前校验的清单。活动批次保留全部文件，结束后再限制历史记录数量。
      */
-    fun addTransferRecord(
-        transferRecord: TransferRecord
+    fun addWaitingTransferRecords(
+        sessionId: String,
+        peer: Peer,
+        direction: Direction,
+        sharedFiles: Collection<SharedFile>,
     ) {
 
+        val waitingRecords = sharedFiles
+            .map { sharedFile ->
+
+                TransferRecord(
+                    id = "$sessionId:${sharedFile.id}",
+                    fileName = sharedFile.name,
+                    peerName = peer.alias,
+                    peerDevicePlatform = peer.devicePlatform,
+                    peerDeviceType = peer.deviceType,
+                    direction = direction,
+                    totalBytes = sharedFile.size,
+                    mimeType = sharedFile.mimeType,
+                )
+
+            }
+            .asReversed()
         mutableTransferState.update { transferState ->
 
-            transferState.copy(transfers = (listOf(transferRecord) + transferState.transfers).take(n = 500))
+            // 接收确认与首批进度原子交接，避免界面短暂看不到请求和记录而误判为取消。
+            transferState.copy(
+                incoming = transferState.incoming?.takeUnless { request ->
+
+                    direction == Direction.Receive && request.id == sessionId
+
+                },
+                transfers = waitingRecords + transferState.transfers,
+            )
 
         }
 
@@ -228,7 +266,7 @@ internal class LocalSendTransferStateStore {
         transferRecordId: String
     ) {
 
-        transformTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
+        updateFileTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
 
             transferRecord.copy(status = TransferStatus.Transferring)
 
@@ -247,7 +285,7 @@ internal class LocalSendTransferStateStore {
         transferredBytes: Long,
     ) {
 
-        transformTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
+        updateFileTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
 
             transferRecord.copy(transferredBytes = transferredBytes)
 
@@ -266,7 +304,7 @@ internal class LocalSendTransferStateStore {
         totalBytes: Long,
     ) {
 
-        transformTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
+        updateFileTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
 
             transferRecord.copy(
                 status = TransferStatus.Completed,
@@ -288,7 +326,7 @@ internal class LocalSendTransferStateStore {
         rejectionMessage: String,
     ) {
 
-        transformTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
+        updateFileTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
 
             transferRecord.copy(
                 status = TransferStatus.Rejected,
@@ -300,23 +338,21 @@ internal class LocalSendTransferStateStore {
     }
 
     /**
-     * 为单个接收文件设置失败或取消状态，并保留可显示的失败原因。
+     * 结束中断的接收文件记录，用户或请求协程取消时无需伪造错误消息。
      *
-     * @param transferRecordId 写入失败的单文件记录 ID。
-     * @param isCancelled true 使用 Cancelled 并清空错误文案，false 使用 Failed 并保留失败原因。
-     * @param failureMessage 非用户取消时写入记录的失败说明，不在此方法发布独立错误事件。
+     * @param transferRecordId 保存中断的文件记录 ID。
+     * @param failure 真实的写入失败；为 null 时表示取消，记录中不保留错误消息。
      */
-    fun markReceivedFileFailed(
+    fun finishInterruptedReceive(
         transferRecordId: String,
-        isCancelled: Boolean,
-        failureMessage: String,
+        failure: TransferError? = null,
     ) {
 
-        transformTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
+        updateFileTransferRecord(transferRecordId = transferRecordId) { transferRecord ->
 
             transferRecord.copy(
-                status = if (isCancelled) TransferStatus.Cancelled else TransferStatus.Failed,
-                error = if (isCancelled) null else failureMessage,
+                status = if (failure == null) TransferStatus.Cancelled else TransferStatus.Failed,
+                error = failure?.message,
             )
 
         }
@@ -339,24 +375,23 @@ internal class LocalSendTransferStateStore {
 
         mutableTransferState.update { transferState ->
 
-            transferState.copy(
-                transfers = transferState.transfers.map { transferRecord ->
+            val updatedTransfers = transferState.transfers.map { transferRecord ->
 
-                    if (transferRecord.id.startsWith(prefix = "$sessionId:") && transferRecord.status.isTransferActive()) {
+                if (transferRecord.sessionId == sessionId && transferRecord.status.isTransferActive()) {
 
-                        transferRecord.copy(
-                            status = finalStatus,
-                            error = if (finalStatus == TransferStatus.Cancelled) null else failureMessage,
-                        )
+                    transferRecord.copy(
+                        status = finalStatus,
+                        error = if (finalStatus == TransferStatus.Cancelled) null else failureMessage,
+                    )
 
-                    } else {
+                } else {
 
-                        transferRecord
+                    transferRecord
 
-                    }
+                }
 
-                },
-            )
+            }
+            transferState.copy(transfers = updatedTransfers.limitTransferHistory())
 
         }
 
@@ -371,7 +406,11 @@ internal class LocalSendTransferStateStore {
         completedTransferRecord: TransferRecord
     ) {
 
-        transformTransferRecord(transferRecordId = completedTransferRecord.id) {
+        // 存储提交不可撤回，即便此时整批刚被取消，这一份已保存的文件仍应通知用户。
+        updateFileTransferRecord(
+            transferRecordId = completedTransferRecord.id,
+            requiresActiveTransfer = false,
+        ) {
 
             completedTransferRecord
 
@@ -413,33 +452,66 @@ internal class LocalSendTransferStateStore {
 
     // 记录原子变换
     /**
-     * 按稳定记录 ID 原子替换一条记录，转换器只接触目标文件的记录。
+     * 默认只允许更新未结束的记录，避免迟到的网络进度和回调将已取消的文件恢复成传输中。
      *
      * @param transferRecordId 要原子替换的稳定单文件记录 ID，找不到时状态中的记录保持原样。
+     * @param requiresActiveTransfer 仅在接收目标已提交时传 false，允许保存结果覆盖同步发生的批次取消。
      * @param transformMatchingRecord 仅接收匹配项并返回新记录；MutableStateFlow 可能重试更新，回调必须无外部副作用。
      */
-    private fun transformTransferRecord(
+    private fun updateFileTransferRecord(
         transferRecordId: String,
+        requiresActiveTransfer: Boolean = true,
         transformMatchingRecord: (TransferRecord) -> TransferRecord,
     ) {
 
         mutableTransferState.update { transferState ->
 
+            val recordIndex = transferState.transfers.indexOfFirst { transferRecord ->
+
+                transferRecord.id == transferRecordId &&
+                    (!requiresActiveTransfer || transferRecord.status.isTransferActive())
+
+            }
+            if (recordIndex < 0) return@update transferState
+
+            // 字节进度不会结束批次，只有文件进入终态时才需要重新裁剪历史。
+            val updatedRecord = transformMatchingRecord(transferState.transfers[recordIndex])
+            val updatedTransfers = transferState.transfers.toMutableList()
+            updatedTransfers[recordIndex] = updatedRecord
             transferState.copy(
-                transfers = transferState.transfers.map { transferRecord ->
+                transfers = if (updatedRecord.status.isTransferActive()) {
 
-                    if (transferRecord.id == transferRecordId) {
+                    updatedTransfers
 
-                        transformMatchingRecord(transferRecord)
+                } else {
 
-                    } else {
-
-                        transferRecord
-
-                    }
+                    updatedTransfers.limitTransferHistory()
 
                 },
             )
+
+        }
+
+    }
+
+    /**
+     * 最新记录之外，保留尚有文件在等待或传输的整个批次。
+     * 同一批中先完成的文件也要计入已传字节，不能因新会话插入而丢失。
+     *
+     * @return 按原顺序排列的最近记录及所有活动批次的记录。
+     */
+    private fun List<TransferRecord>.limitTransferHistory(): List<TransferRecord> {
+
+        if (size <= MAX_RECENT_TRANSFER_RECORDS) return this
+
+        val activeSessionIds = mapNotNullTo(destination = mutableSetOf()) { transferRecord ->
+
+            if (transferRecord.status.isTransferActive()) transferRecord.sessionId else null
+
+        }
+        return filterIndexed { index, transferRecord ->
+
+            index < MAX_RECENT_TRANSFER_RECORDS || transferRecord.sessionId in activeSessionIds
 
         }
 

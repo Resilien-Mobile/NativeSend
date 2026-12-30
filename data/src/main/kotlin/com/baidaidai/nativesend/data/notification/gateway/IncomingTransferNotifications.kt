@@ -12,10 +12,10 @@ import androidx.core.graphics.drawable.IconCompat
 import com.baidaidai.nativesend.core.notification.TransferServiceNotificationHost
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.notification.error.NotificationError
-import com.baidaidai.nativesend.domain.notification.gateway.ACCEPT_INCOMING_TRANSFER_ACTION
-import com.baidaidai.nativesend.domain.notification.gateway.INCOMING_TRANSFER_NOTIFICATION_CHANNEL_ID
-import com.baidaidai.nativesend.domain.notification.gateway.INCOMING_TRANSFER_REQUEST_ID_EXTRA
-import com.baidaidai.nativesend.domain.notification.gateway.REJECT_INCOMING_TRANSFER_ACTION
+import com.baidaidai.nativesend.core.notification.ACCEPT_INCOMING_TRANSFER_ACTION
+import com.baidaidai.nativesend.core.notification.INCOMING_TRANSFER_NOTIFICATION_CHANNEL_ID
+import com.baidaidai.nativesend.core.notification.INCOMING_TRANSFER_REQUEST_ID_EXTRA
+import com.baidaidai.nativesend.core.notification.REJECT_INCOMING_TRANSFER_ACTION
 import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
 import com.github.michaelbull.result.Result
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -247,7 +247,7 @@ class IncomingTransferNotifications @Inject constructor(
     }
 
     /**
-     * 构造返回当前应用的入口；只展示接收弹窗，不替用户作出审批决定。
+     * 构造返回当前应用的入口；只展示接收面板，不替用户作出审批决定。
      *
      * @param requestId 使本次待确认通知入口与其他批次的 PendingIntent 保持独立的请求标识。
      * @return 指向应用启动 Activity 的不可变入口，已经打开时复用原有界面实例。

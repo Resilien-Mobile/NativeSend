@@ -3,6 +3,7 @@ package com.baidaidai.nativesend.data.file.gateway
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.baidaidai.nativesend.core.di.IoDispatcher
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.file.error.FileError
 import com.baidaidai.nativesend.domain.file.gateway.FileGateway
@@ -15,27 +16,34 @@ import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.flatten
 import com.github.michaelbull.result.fold
 import com.github.michaelbull.result.get
-import com.github.michaelbull.result.onErr
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
  * 解析 Android 共享 URI、读取已保存文字并管理临时缓存，向应用层返回文件领域结果。
  *
+ * @property ioDispatcher 内容提供者查询与文件读写的调度器。
  * @property context 应用级 Context，用于访问 ContentResolver、共享内容授权和仅属于应用的临时缓存目录。
  */
 @Singleton
 class FileGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : FileGateway {
+
+    // 缓存仅用于来源未声明长度的共享项。
+    private val sharedCacheDirectory: File
+        get() = File(context.cacheDir, "shared")
 
     // 系统共享内容解析
 
@@ -59,11 +67,14 @@ class FileGatewayImpl @Inject constructor(
             },
         ) {
 
-            withContext(context = Dispatchers.IO) {
+            withContext(context = ioDispatcher) {
 
                 val errors = mutableListOf<FileError>()
                 val files = mutableListOf<SharedFile>()
                 sharedUris.forEach { sharedUri ->
+
+                    currentCoroutineContext()
+                        .ensureActive()
 
                     resolveSharedUri(sharedUri = sharedUri)
                         .fold(
@@ -117,179 +128,150 @@ class FileGatewayImpl @Inject constructor(
      * @param sharedUri 单个具有读取授权的内容 URI；无法获知长度时会读取全部内容到应用共享缓存，并改用缓存文件 URI。
      * @return 包含名称、可靠长度、类型和可读 URI 的共享项；解析、读取或缓存失败返回文件领域错误，清理失败附加到原始原因。
      */
-    private fun resolveSharedUri(
-        sharedUri: String
-    ): Result<SharedFile, FileError> {
+    private suspend fun resolveSharedUri(
+        sharedUri: String,
+    ): Result<SharedFile, FileError> = catchingResult(
+        mapError = { cause ->
 
-        var temporaryFile: File? = null
-        return try {
+            FileError(
+                message = "无法读取所选文件：${cause.localizedMessage ?: "未知错误"}",
+                cause = cause,
+            )
 
-            val uri = Uri.parse(sharedUri)
-            val resolver = context.contentResolver
-            var name: String? = null
-            var size: Long? = null
-            resolver
-                .query(
-                    uri,
-                    arrayOf(
-                        OpenableColumns.DISPLAY_NAME,
-                        OpenableColumns.SIZE,
-                    ),
-                    null,
-                    null,
-                    null,
-                )
-                ?.use { cursor ->
+        },
+    ) {
 
-                    if (cursor.moveToFirst()) {
+        // 对系统提供的列做可空读取，部分文档提供者不返回长度或名称。
+        val contentUri = Uri.parse(sharedUri)
+        val contentResolver = context.contentResolver
+        var displayName: String? = null
+        var declaredSize: Long? = null
+        contentResolver
+            .query(
+                contentUri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )
+            ?.use { cursor ->
 
-                        cursor
-                            .getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            .takeIf {
+                if (!cursor.moveToFirst()) return@use
+                val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameColumn >= 0) displayName = cursor.getString(nameColumn)
+                if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) {
 
-                                it >= 0
-
-                            }
-                            ?.let {
-
-                                name = cursor.getString(it)
-
-                            }
-                        cursor
-                            .getColumnIndex(OpenableColumns.SIZE)
-                            .takeIf {
-
-                                it >= 0 && !cursor.isNull(it)
-
-                            }
-                            ?.let {
-
-                                size = cursor.getLong(it)
-
-                            }
-
-                    }
+                    declaredSize = cursor.getLong(sizeColumn)
 
                 }
-            val actualName =
-                name?.takeIf {
 
-                    it.isNotBlank()
+            }
 
-                }
-                    ?: uri.lastPathSegment?.substringAfterLast('/')
-                    ?: "文件"
-            if (size == null || size!! < 0) {
+        val fileName = displayName?.takeIf { it.isNotBlank() }
+            ?: contentUri.lastPathSegment?.substringAfterLast('/')
+            ?: "文件"
+        val mimeType = contentResolver.getType(contentUri) ?: "application/octet-stream"
+        val fileSize = declaredSize?.takeIf { it >= 0 } ?: findSharedFileSize(contentUri = contentUri)
+        if (fileSize == null) {
 
-                size = catchingResult(
-                    mapError = { error ->
+            cacheSharedFile(
+                contentUri = contentUri,
+                fileName = fileName,
+                mimeType = mimeType,
+            )
 
-                        FileError(
-                            message = "无法读取文件长度：${error.localizedMessage ?: "未知错误"}",
-                            cause = error,
-                        )
+        } else {
 
-                    },
-                ) {
+            SharedFile(
+                name = fileName,
+                size = fileSize,
+                mimeType = mimeType,
+                uri = sharedUri,
+            )
 
-                    resolver
-                        .openAssetFileDescriptor(
-                            uri,
-                            "r",
-                        )
-                        ?.use {
+        }
 
-                            it.length
+    }
+
+    /**
+     * 在元数据不含长度时尝试从描述符读取长度，流式提供者可能只支持输入流。
+     *
+     * @param contentUri 当前仍有读取权限的源地址。
+     * @return 非负字节数。未知长度或提供者不支持描述符时交给缓存路径读取实际字节。
+     */
+    private fun findSharedFileSize(
+        contentUri: Uri,
+    ): Long? = catchingResult(mapError = { cause -> cause }) {
+
+        context.contentResolver
+            .openAssetFileDescriptor(contentUri, "r")
+            ?.use { descriptor -> descriptor.length }
+
+    }
+        .get()
+        ?.takeIf { length -> length >= 0 }
+
+    /**
+     * 为未知长度的内容建立本地副本，成功后由过期缓存清理策略接管。
+     *
+     * @param contentUri 原始可读地址。
+     * @param fileName 提供给接收端的原始名称，不用作本地路径。
+     * @param mimeType 来源声明的媒体类型。
+     * @return 包含实测长度的共享项。取消或写入失败时删除未完成的副本，清理失败附加到原始异常。
+     */
+    private suspend fun cacheSharedFile(
+        contentUri: Uri,
+        fileName: String,
+        mimeType: String,
+    ): SharedFile {
+
+        val cacheDirectory = sharedCacheDirectory
+        check(cacheDirectory.mkdirs() || cacheDirectory.isDirectory) { "无法创建共享缓存目录" }
+        val temporaryFile = File.createTempFile("share-", null, cacheDirectory)
+        var isCacheComplete = false
+        val incompleteFileCleanup = Closeable {
+
+            if (!isCacheComplete) deleteSharedCacheFile(cachedFile = temporaryFile)
+
+        }
+
+        return incompleteFileCleanup.use {
+
+            val source = checkNotNull(context.contentResolver.openInputStream(contentUri)) { "无法读取文件" }
+            source.use { inputStream ->
+
+                temporaryFile
+                    .outputStream()
+                    .use { outputStream ->
+
+                        val buffer = ByteArray(size = DEFAULT_BUFFER_SIZE)
+                        while (true) {
+
+                            currentCoroutineContext()
+                                .ensureActive()
+                            val bytesRead = inputStream.read(buffer)
+                            if (bytesRead < 0) break
+                            outputStream.write(buffer, 0, bytesRead)
 
                         }
 
-                }
-                    .get()
-                    ?.takeIf {
-
-                        it >= 0
-
                     }
 
             }
-            var actualUri = uri
-            if (size == null) {
 
-                // 无法提供长度的内容先写入缓存，保证传输协商的字节长度准确。
-                val directory = File(
-                    context.cacheDir,
-                    "shared",
-                )
-                    .apply {
-
-                        mkdirs()
-
-                    }
-                val target = File(
-                    directory,
-                    UUID
-                        .randomUUID()
-                        .toString(),
-                )
-                temporaryFile = target
-                resolver
-                    .openInputStream(uri)
-                    ?.use { input ->
-
-                        target
-                            .outputStream()
-                            .use {
-
-                                input.copyTo(it)
-
-                            }
-
-                    } ?: error("无法读取文件")
-                size = target.length()
-                actualUri = Uri.fromFile(target)
-
-            }
-            Ok(
-                value = SharedFile(
-                    name = actualName,
-                    size = size,
-                    mimeType = resolver.getType(uri) ?: "application/octet-stream",
-                    uri = actualUri.toString(),
-                ),
+            currentCoroutineContext()
+                .ensureActive()
+            val cachedFile = SharedFile(
+                name = fileName,
+                size = temporaryFile.length(),
+                mimeType = mimeType,
+                uri = Uri
+                    .fromFile(temporaryFile)
+                    .toString(),
             )
-
-        } catch (error: Throwable) {
-
-            catchingResult(
-                mapError = { cleanupError ->
-
-                    cleanupError
-
-                },
-            ) {
-
-                temporaryFile?.let { file ->
-
-                    check(file.delete() || !file.exists()) {
-
-                        "无法删除临时文件 ${file.name}"
-
-                    }
-
-                }
-
-            }
-                .onErr { cleanupError ->
-
-                    error.addSuppressed(cleanupError)
-
-                }
-            Err(
-                error = FileError(
-                    message = "无法读取所选文件：${error.localizedMessage ?: "未知错误"}",
-                    cause = error,
-                ),
-            )
+            isCacheComplete = true
+            cachedFile
 
         }
 
@@ -317,7 +299,7 @@ class FileGatewayImpl @Inject constructor(
         },
     ) {
 
-        withContext(context = Dispatchers.IO) {
+        withContext(context = ioDispatcher) {
 
             val receivedFileInputStream = context.contentResolver.openInputStream(Uri.parse(receivedFileUri))
                 ?: return@withContext Err(
@@ -393,32 +375,35 @@ class FileGatewayImpl @Inject constructor(
             },
         ) {
 
-            withContext(context = Dispatchers.IO) {
+            withContext(context = ioDispatcher) {
 
                 val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-                File(
-                    context.cacheDir,
-                    "shared",
-                )
-                    .listFiles()
-                    ?.filter {
+                val cacheDirectory = sharedCacheDirectory
+                if (!cacheDirectory.exists()) return@withContext
+                val cachedFiles = checkNotNull(cacheDirectory.listFiles()) { "无法读取共享缓存目录" }
+                cachedFiles.forEach { cachedFile ->
 
-                        it.lastModified() < cutoff
+                    currentCoroutineContext()
+                        .ensureActive()
+                    if (cachedFile.lastModified() < cutoff) deleteSharedCacheFile(cachedFile = cachedFile)
 
-                    }
-                    ?.forEach { file ->
-
-                        check(file.delete() || !file.exists()) {
-
-                            "无法删除临时文件 ${file.name}"
-
-                        }
-
-                    }
-                Unit
+                }
 
             }
 
         }
+
+    /**
+     * 删除过期或未完成的缓存，文件已经移除时无需重试。
+     *
+     * @param cachedFile 应用共享缓存目录中独立分配的临时文件。
+     */
+    private fun deleteSharedCacheFile(
+        cachedFile: File,
+    ) {
+
+        check(cachedFile.delete() || !cachedFile.exists()) { "无法删除临时文件 ${cachedFile.name}" }
+
+    }
 
 }

@@ -11,7 +11,7 @@ import javax.inject.Singleton
 /**
  * 将设置仓储契约委托给本机 DataStore，向应用层暴露偏好及读取错误流。
  *
- * @property nativeSendPreferencesDataStore 负责偏好键映射、读取失败回退及受互斥保护的完整偏好写入的本机持久化组件。
+ * @property nativeSendPreferencesDataStore 负责偏好键映射、读取失败回退及原子偏好写入的本机持久化组件。
  */
 @Singleton
 class SettingPreferencesRepositoryImpl @Inject constructor(
@@ -39,7 +39,7 @@ class SettingPreferencesRepositoryImpl @Inject constructor(
     /**
      * 将原子偏好变换交给 DataStore；仅成功的变换会被持久化。
      *
-     * @param transformSettings 在写入互斥范围内根据最新偏好生成有效配置或领域错误；回调不能再次调用仓储写入，也不应产生外部副作用。
+     * @param transformSettings 在 DataStore 事务内根据最新偏好生成有效配置或领域错误；回调不能再次调用仓储写入，也不应产生外部副作用。
      * @return 保存完成时为 Ok；回调返回错误、读取或持久化失败时为设置领域错误，失败的变换不会写入。
      */
     override suspend fun syncSettings(

@@ -29,7 +29,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.file.error.FileError
-import com.baidaidai.nativesend.domain.notification.gateway.RECEIVE_NOTIFICATION_CHANNEL_ID
+import com.baidaidai.nativesend.core.notification.RECEIVE_NOTIFICATION_CHANNEL_ID
 import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.domain.setting.error.SettingError
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
