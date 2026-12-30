@@ -1,6 +1,8 @@
 package com.baidaidai.nativesend.data.transfer.network
 
+import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
+import com.github.michaelbull.result.getOrElse
 import org.json.JSONException
 
 /**
@@ -9,13 +11,11 @@ import org.json.JSONException
  * @param protocolCodec 读取设备 JSON、生成本机信息及统一协议响应。
  * @param transferReceiver 处理协商、正文上传和远端取消等接收会话接口。
  * @param transferStateStore 保存注册设备并发布路由处理失败的独立领域事件。
- * @param loadLocalCertificateFingerprint 取得本机指纹，在接收注册请求时排除自身设备。
  */
 internal class LocalSendRequestRouter(
     private val protocolCodec: LocalSendProtocolCodec,
     private val transferReceiver: LocalSendTransferReceiver,
     private val transferStateStore: LocalSendTransferStateStore,
-    private val loadLocalCertificateFingerprint: () -> String,
 ) {
 
     // LocalSend 路由分派
@@ -27,7 +27,7 @@ internal class LocalSendRequestRouter(
      */
     suspend fun routeRequest(
         httpRequest: LocalSendHttpRequest
-    ): LocalSendHttpResponse = try {
+    ): LocalSendHttpResponse = catchingResult(mapError = ::createRequestFailureResponse) {
 
         val routeName = httpRequest.uri.removePrefix(prefix = "/api/localsend/v2/")
         when {
@@ -71,11 +71,12 @@ internal class LocalSendRequestRouter(
 
         }
 
-    } catch (error: Throwable) {
-
-        createRequestFailureResponse(error = error)
-
     }
+        .getOrElse { failureResponse ->
+
+            failureResponse
+
+        }
 
     // 设备注册交换
     /**
@@ -88,14 +89,17 @@ internal class LocalSendRequestRouter(
         httpRequest: LocalSendHttpRequest
     ): LocalSendHttpResponse {
 
-        val requestingPeer = protocolCodec.decodePeerInfo(
-            deviceInfo = protocolCodec.readRequestJson(httpRequest = httpRequest),
-            remoteIpAddress = httpRequest.remoteIpAddress,
-        )
-        transferStateStore.rememberDiscoveredPeer(
-            discoveredPeer = requestingPeer,
-            localCertificateFingerprint = loadLocalCertificateFingerprint(),
-        )
+        val deviceInfo = protocolCodec.readRequestJson(httpRequest = httpRequest)
+        // 对端的回连端口可能只接受加密连接。返回本机信息，但不将它作为可发送目标。
+        if (protocolCodec.supportsHttp(deviceInfo = deviceInfo)) {
+
+            val requestingPeer = protocolCodec.decodePeerInfo(
+                deviceInfo = deviceInfo,
+                remoteIpAddress = httpRequest.remoteIpAddress,
+            )
+            transferStateStore.rememberDiscoveredPeer(discoveredPeer = requestingPeer)
+
+        }
         return protocolCodec.createJsonResponse(
             statusCode = 200,
             responseBody = protocolCodec.createLocalDeviceInfo(),

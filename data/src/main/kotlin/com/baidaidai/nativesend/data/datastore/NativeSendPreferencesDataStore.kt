@@ -1,6 +1,7 @@
 package com.baidaidai.nativesend.data.datastore
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,29 +12,32 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.setting.error.SettingError
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.setting.model.DEFAULT_LISTEN_PORT
 import com.baidaidai.nativesend.domain.setting.model.ThemeMode
+import com.baidaidai.nativesend.domain.setting.model.validListenPorts
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
-import com.github.michaelbull.result.andThen
 import com.github.michaelbull.result.flatten
+import com.github.michaelbull.result.Err
+import com.github.michaelbull.result.onErr
+import com.github.michaelbull.result.onOk
+import java.io.IOException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 private val Context.nativeSendPreferences by preferencesDataStore("nativesend")
 
 /**
- * 将本机设置映射为领域偏好流，并以单次加锁事务保存完整偏好变换。
+ * 将本机设置映射为领域偏好流，并以单次 DataStore 事务保存完整偏好变换。
  *
  * @param context 提供 applicationContext 的应用环境，用于取得同一进程共享的 NativeSend Preferences DataStore。
  */
@@ -56,8 +60,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
     private val keepScreenOnEnabledKey = booleanPreferencesKey("screen_on")
     private val saveDirectoryUriKey = stringPreferencesKey("directory")
     private val listenPortKey = intPreferencesKey("port")
-    // 完整偏好写入互斥
-    private val settingsSynchronizationMutex = Mutex()
+    private val vpnBypassEnabledKey = booleanPreferencesKey("vpn_bypass")
 
     // 读取错误事件：恢复成功前，多处订阅只上报一次。
     private val isSettingsReadErrorReported = AtomicBoolean(false)
@@ -76,7 +79,10 @@ class NativeSendPreferencesDataStore @Inject constructor(
                 isSettingsReadErrorReported.set(false)
 
             }
-            .catch { error ->
+            .retryWhen { error, attempt ->
+
+                // 仅存储读取故障可以临时回退。协程取消和严重错误由上游正常传播。
+                if (error !is IOException) return@retryWhen false
 
                 if (isSettingsReadErrorReported.compareAndSet(false, true)) {
 
@@ -89,15 +95,27 @@ class NativeSendPreferencesDataStore @Inject constructor(
                     )
 
                 }
-                emit(value = emptyPreferences()
-                    .toAppSettings())
+                if (attempt == 0L) {
+
+                    emit(
+                        value = emptyPreferences()
+                            .toAppSettings(),
+                    )
+
+                }
+                // 读取恢复后让现有订阅继续收到真实设置，避免一次失败永久结束服务策略观察。
+                val backoffExponent = attempt
+                    .coerceAtMost(maximumValue = 5L)
+                    .toInt()
+                delay(timeMillis = 1_000L shl backoffExponent)
+                true
 
             }
 
     // 偏好与独立错误事件观察
 
     /**
-     * 观察本机偏好并映射为领域设置；读取或映射失败时回退默认设置并单独发出读取错误。
+     * 观察本机偏好并映射为领域设置；存储读取失败时回退默认设置并单独发出读取错误。
      *
      * @return 映射后的持久化偏好流；读取失败的本轮订阅发出默认配置，错误说明排入独立事件队列。
      */
@@ -113,62 +131,75 @@ class NativeSendPreferencesDataStore @Inject constructor(
     // 完整偏好原子同步
 
     /**
-     * 在同一互斥事务中读取当前设置、执行偏好变换并保存成功结果。
+     * 使用 DataStore 自身的串行事务，读取与变换都基于事务内的最新快照。
      *
-     * @param transformSettings 在写入互斥范围内根据最新偏好生成新值或校验错误；返回 Err 不写入，回调不能重新进入本组件的写入方法。
-     * @return 完整偏好写入成功时为 Ok；读取、回调或保存失败时返回设置领域错误，不将异常暴露给调用方。
+     * @param transformSettings 仅变换当前设置。校验失败时保持事务内容原样，不触发偏好更新。
+     * @return 保存成功返回 Ok，校验失败保留原领域错误，存储失败附带底层原因。
      */
     suspend fun syncSettings(
         transformSettings: (AppSettings) -> Result<AppSettings, SettingError>,
-    ): Result<Unit, SettingError> =
-        catchingResult(
-            mapError = { error ->
+    ): Result<Unit, SettingError> = catchingResult(
+        mapError = { cause ->
 
-                SettingError(
-                    message = error.localizedMessage ?: "无法保存设置，请重试",
-                    cause = error,
-                )
+            SettingError(
+                message = cause.localizedMessage ?: "无法保存设置，请重试",
+                cause = cause,
+            )
 
-            },
-        ) {
+        },
+    ) {
 
-            settingsSynchronizationMutex.withLock {
+        var validationError: SettingError? = null
+        preferencesDataStore.edit { preferences ->
 
-                val current = preferencesDataStore.data
-                    .first()
-                    .toAppSettings()
-                transformSettings(current)
-                    .andThen { next ->
+            transformSettings(preferences.toAppSettings())
+                .onOk { updatedSettings ->
 
-                        preferencesDataStore.edit { values ->
+                    preferences.writeSettings(appSettings = updatedSettings)
 
-                            values[deviceAliasKey] = next.alias
-                            values[themeModeKey] = next.themeMode.name
-                            values[dynamicColorsEnabledKey] = next.isDynamicColorEnabled
-                            values[receiveEnabledKey] = next.isReceiveEnabled
-                            values[autoSaveEnabledKey] = next.isAutoSaveEnabled
-                            values[foregroundServiceEnabledKey] = next.isForegroundServiceEnabled
-                            values[hiddenFromRecentsKey] = next.isHiddenFromRecents
-                            values[receiveNotificationsEnabledKey] = next.isReceiveNotificationEnabled
-                            values[keepScreenOnEnabledKey] = next.isKeepScreenOnEnabled
-                            values[listenPortKey] = next.port
-                            next.saveTreeUri?.let {
+                }
+                .onErr { settingError ->
 
-                                values[saveDirectoryUriKey] = it
+                    validationError = settingError
 
-                            } ?: values.remove(saveDirectoryUriKey)
-
-                        }
-                        Ok(value = Unit)
-
-                    }
-
-            }
+                }
 
         }
-            .flatten()
+        validationError?.let { Err(error = it) } ?: Ok(value = Unit)
+
+    }
+        .flatten()
 
     // 持久化键值映射
+
+    /**
+     * 只更新本应用管理的字段，清空目录时同时移除旧授权地址。
+     *
+     * @receiver 当前 edit 事务持有的可变偏好，不可在事务外保留。
+     * @param appSettings 已通过校验的完整设置。
+     */
+    private fun MutablePreferences.writeSettings(
+        appSettings: AppSettings,
+    ) {
+
+        this[deviceAliasKey] = appSettings.alias
+        this[themeModeKey] = appSettings.themeMode.name
+        this[dynamicColorsEnabledKey] = appSettings.isDynamicColorEnabled
+        this[receiveEnabledKey] = appSettings.isReceiveEnabled
+        this[autoSaveEnabledKey] = appSettings.isAutoSaveEnabled
+        this[foregroundServiceEnabledKey] = appSettings.isForegroundServiceEnabled
+        this[hiddenFromRecentsKey] = appSettings.isHiddenFromRecents
+        this[receiveNotificationsEnabledKey] = appSettings.isReceiveNotificationEnabled
+        this[keepScreenOnEnabledKey] = appSettings.isKeepScreenOnEnabled
+        this[listenPortKey] = appSettings.port
+        this[vpnBypassEnabledKey] = appSettings.isVpnBypassEnabled
+        appSettings.saveTreeUri?.let { directoryUri ->
+
+            this[saveDirectoryUriKey] = directoryUri
+
+        } ?: remove(saveDirectoryUriKey)
+
+    }
 
     /**
      * 将持久化偏好映射为领域设置，为缺失或未知枚举值提供应用默认值。
@@ -198,9 +229,10 @@ class NativeSendPreferencesDataStore @Inject constructor(
         port = this[listenPortKey]
             ?.takeIf {
 
-                it in 1024..65535
+                it in validListenPorts
 
-            } ?: 53317,
+            } ?: DEFAULT_LISTEN_PORT,
+        isVpnBypassEnabled = this[vpnBypassEnabledKey] ?: false,
     )
 
 }

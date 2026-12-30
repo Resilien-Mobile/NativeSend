@@ -13,9 +13,13 @@ class ObserveSettingsUseCase @Inject constructor(
 ) {
 
     /**
-     * 观察持久化偏好的实时变化，供界面直接转换为状态流。
+     * 订阅当前偏好及后续变更。调用方根据生命周期收集，首次发出前应保留尚未读取的状态。
      *
-     * @return 持久化配置流；读取失败通过独立错误事件流上报，不混入偏好对象。
+     * ```kotlin
+     * val settings = observeSettingsUseCase()
+     * ```
+     *
+     * @return 持久化配置的只读流。存储读取失败时暂用默认配置并重试，读取错误单独上报。
      */
     operator fun invoke() = settingPreferencesRepository.observeSettings()
 

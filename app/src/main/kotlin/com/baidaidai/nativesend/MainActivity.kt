@@ -7,10 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.core.content.IntentCompat
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.file.error.FileError
@@ -46,13 +42,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
 
-            MaterialTheme(
-                colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            ) {
-
-                NativeSendLayout()
-
-            }
+            NativeSendLayout(nativeSendHomeScreenViewModel = nativeSendHomeScreenViewModel)
 
         }
 

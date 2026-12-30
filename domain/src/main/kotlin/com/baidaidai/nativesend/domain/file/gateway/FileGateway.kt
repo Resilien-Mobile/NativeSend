@@ -8,29 +8,45 @@ import com.github.michaelbull.result.Result
 interface FileGateway {
 
     /**
-     * 解析 URI 指向的文件与媒体，部分失败时保留可用共享项及原始领域错误。
+     * 按输入顺序解析共享项。内容提供者无法给出长度时，先缓存正文以取得协商所需的准确字节数。
+     * 使用原始 URI 的共享项在发送结束前仍需要读取授权。
      *
-     * @param sharedUris 系统分享或选择器给出的 URI 字符串列表；调用方须拥有可读取内容的授权。
-     * @return 成功准备的共享项与各项解析错误；无法完成批次解析时返回文件领域错误。
+     * ```kotlin
+     * val selectionResult = fileGateway.resolveSharedUris(sharedUris = selectedUris)
+     * ```
+     *
+     * @param sharedUris 系统分享或选择器给出的 URI 字符串列表，允许为空。
+     * @return 可发送的共享项及逐项错误。空输入返回空结果，全部解析失败或批次处理失败时返回 [FileError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend fun resolveSharedUris(
         sharedUris: List<String>
     ): Result<FileSelectionResult, FileError>
 
     /**
-     * 完整读取已经保存的 UTF-8 文字，超过前台复制限制时返回错误而不截断正文。
+     * 完整读取已保存的 UTF-8 文本。按实际读取的字节数检查上限，超限时保留原文件且不返回截断内容。
      *
-     * @param receivedFileUri 已提交接收文件的本机内容 URI，调用方须具有读取授权。
-     * @return 不超过 256 KiB 的完整 UTF-8 原文；内容不可读、超限或编码无效时返回文件领域错误。
+     * ```kotlin
+     * val charactersResult = fileGateway.readReceivedCharacters(receivedFileUri = savedUri)
+     * ```
+     *
+     * @param receivedFileUri 已提交保存的本机内容 URI，调用方须有读取授权。
+     * @return 不超过 256 KiB 的完整 UTF-8 原文。内容不可读、超限或编码无效时返回 [FileError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend fun readReceivedCharacters(
         receivedFileUri: String,
     ): Result<String, FileError>
 
     /**
-     * 删除已过期的临时共享内容，失败返回文件领域错误。
+     * 清理为发送而创建、最后修改时间早于 24 小时前的临时文件。原始文件和已接收的文件不在清理范围内。
      *
-     * @return 清理操作结果；读取或删除缓存失败时返回文件领域错误。
+     * ```kotlin
+     * val cleanupResult = fileGateway.cleanupExpiredSharedFiles()
+     * ```
+     *
+     * @return 清理完成或无过期缓存时成功。删除失败返回 [FileError]，已删除的缓存不会恢复。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend fun cleanupExpiredSharedFiles(): Result<Unit, FileError>
 

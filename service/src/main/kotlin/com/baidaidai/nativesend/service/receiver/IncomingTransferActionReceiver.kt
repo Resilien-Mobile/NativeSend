@@ -4,10 +4,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.baidaidai.nativesend.application.notification.RespondToIncomingTransferNotificationUseCase
-import com.baidaidai.nativesend.domain.notification.gateway.ACCEPT_INCOMING_TRANSFER_ACTION
-import com.baidaidai.nativesend.domain.notification.gateway.INCOMING_TRANSFER_REQUEST_ID_EXTRA
-import com.baidaidai.nativesend.domain.notification.gateway.REJECT_INCOMING_TRANSFER_ACTION
+import com.baidaidai.nativesend.core.notification.ACCEPT_INCOMING_TRANSFER_ACTION
+import com.baidaidai.nativesend.core.notification.INCOMING_TRANSFER_REQUEST_ID_EXTRA
+import com.baidaidai.nativesend.core.notification.REJECT_INCOMING_TRANSFER_ACTION
+import com.baidaidai.nativesend.application.runtime.TransferRuntimeCoordinator
+import com.baidaidai.nativesend.core.di.ApplicationScope
+import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.notification.error.NotificationError
+import com.github.michaelbull.result.onErr
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /** 接收未导出的通知审批广播，将有效动作交给进程作用域处理，不启动 Activity 或持续服务。 */
@@ -15,6 +22,8 @@ import javax.inject.Inject
 class IncomingTransferActionReceiver : BroadcastReceiver() {
 
     // 当前批次通知审批与异步广播生命周期
+    @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
+    @Inject lateinit var transferRuntimeCoordinator: TransferRuntimeCoordinator
     @Inject lateinit var respondToIncomingTransferNotificationUseCase: RespondToIncomingTransferNotificationUseCase
 
     /**
@@ -48,19 +57,44 @@ class IncomingTransferActionReceiver : BroadcastReceiver() {
 
         }
         val requestId = intent
-            ?.getStringExtra(INCOMING_TRANSFER_REQUEST_ID_EXTRA)
+            .getStringExtra(INCOMING_TRANSFER_REQUEST_ID_EXTRA)
             ?.takeIf { incomingRequestId ->
 
                 incomingRequestId.isNotBlank()
 
             }
             ?: return
+
+        // 广播接收器独占 goAsync 结果，完成回调涵盖协程体尚未启动就被取消的情况。
         val pendingBroadcastResult = goAsync()
-        respondToIncomingTransferNotificationUseCase(
-            requestId = requestId,
-            isAccepted = isAccepted,
-            onResponseFinished = pendingBroadcastResult::finish,
-        )
+        val responseJob = applicationScope.launch {
+
+            respondToIncomingTransferNotificationUseCase(
+                requestId = requestId,
+                isAccepted = isAccepted,
+            )
+                .onErr(transferRuntimeCoordinator::reportRuntimeError)
+
+        }
+        responseJob.invokeOnCompletion {
+
+            catchingResult(
+                mapError = { cause ->
+
+                    NotificationError(
+                        message = "无法结束接收确认广播",
+                        cause = cause,
+                    )
+
+                },
+            ) {
+
+                pendingBroadcastResult.finish()
+
+            }
+                .onErr(transferRuntimeCoordinator::reportRuntimeError)
+
+        }
 
     }
 

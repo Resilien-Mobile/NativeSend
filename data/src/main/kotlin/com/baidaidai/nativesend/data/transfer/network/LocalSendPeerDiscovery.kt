@@ -1,15 +1,17 @@
 package com.baidaidai.nativesend.data.transfer.network
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.peer.model.Peer
+import com.baidaidai.nativesend.domain.setting.model.DEFAULT_LISTEN_PORT
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.flatten
+import com.github.michaelbull.result.getOrElse
+import com.github.michaelbull.result.map
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
 import java.io.IOException
@@ -17,26 +19,29 @@ import java.net.DatagramPacket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
+import java.net.NetworkInterface
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
- * 负责 UDP 设备公告、设备保鲜和网络切换重建，不参与文件会话审批或收发。
+ * 负责 UDP 设备公告、HTTP 补充发现、设备保鲜和网络切换重建，不参与文件会话审批或收发。
  *
  * @param context 取得应用 Context、连接管理器和 Wi-Fi 组播锁，不保留界面 Context。
  * @param applicationScope 作为每轮独立发现 SupervisorJob 的父作用域，引擎停止时会撤销该轮全部任务。
  * @param protocolCodec 编解码本机公告和对端设备身份，不处理文件正文。
- * @param httpTransport 接到请求回应的公告后注册设备，以实际握手身份完善发现信息。
+ * @param httpTransport 接到请求回应的公告后注册设备，更新对端返回的设备信息。
  * @param transferStateStore 更新设备列表、本机地址及独立发现错误事件。
- * @param loadLocalCertificateFingerprint 每次处理公告时读取本机指纹，排除自身发出的报文。
+ * @param networkAdapter 观察可用链路并按当前网络决定是否需要 HTTP 补充发现。
  * @param networkAddressResolver 查询当前 IPv4 地址及可参与组播的网卡，网络切换后重新计算。
  */
 internal class LocalSendPeerDiscovery(
@@ -45,8 +50,8 @@ internal class LocalSendPeerDiscovery(
     private val protocolCodec: LocalSendProtocolCodec,
     private val httpTransport: LocalSendHttpTransport,
     private val transferStateStore: LocalSendTransferStateStore,
-    private val loadLocalCertificateFingerprint: () -> String,
     private val networkAddressResolver: LocalNetworkAddressResolver,
+    private val networkAdapter: LocalSendNetworkAdapter,
 ) {
 
     // 发现会话与网络变更
@@ -54,21 +59,27 @@ internal class LocalSendPeerDiscovery(
     private val discoveryLifecycleLock = Any()
     private var isDiscoveryEnabled = false
     private var activeDiscoveryGeneration = 0L
+    private var activeDiscoveryPorts = setOf(DEFAULT_LISTEN_PORT)
     private var discoverySessionJob: CompletableJob? = null
     private var discoveryCoroutineScope: CoroutineScope? = null
-    private var networkRebuildJob: Job? = null
-    private var networkConnectivityManager: ConnectivityManager? = null
-    private var localSendNetworkCallback: LocalSendNetworkCallback? = null
 
     // 组播资源与周期任务
-    private var discoveryMulticastSocket: MulticastSocket? = null
+    private val multicastReceivers = mutableMapOf<MulticastSocket, Job>()
     private var wifiMulticastLock: WifiManager.MulticastLock? = null
-    private var multicastReceiveJob: Job? = null
     private var periodicAnnouncementJob: Job? = null
+    private var httpDiscoveryJob: Job? = null
 
     // 发现启动、停止与主动刷新
-    /** 启动独立发现会话、网络监听和周期公告，组播不可用时仍保留手动 HTTP 注册能力。 */
-    fun startDiscovery() {
+    /**
+     * 启动独立发现会话、网络监听和周期公告，组播不可用时仍保留手动 HTTP 注册能力。
+     *
+     * @param isVpnBypassEnabled 是否允许根据系统 VPN 或 Fake-IP 检测结果选择直连。
+     * @param listenPort 本轮 HTTP 实际端口。自定义端口和协议默认端口都参与 UDP 发现，公告只声明实际 HTTP 端口。
+     */
+    fun startDiscovery(
+        listenPort: Int,
+        isVpnBypassEnabled: Boolean,
+    ) {
 
         catchingResult(
             mapError = { error ->
@@ -83,33 +94,25 @@ internal class LocalSendPeerDiscovery(
 
             synchronized(discoveryLifecycleLock) {
 
-                if (isDiscoveryEnabled) return@synchronized null
+                if (isDiscoveryEnabled) return@synchronized
                 isDiscoveryEnabled = true
                 activeDiscoveryGeneration += 1
+                // 同机其他接收端可能占用默认 TCP 端口，仍需与默认设置的 LocalSend 互相发现。
+                activeDiscoveryPorts = setOf(listenPort, DEFAULT_LISTEN_PORT)
                 val discoveryJob = SupervisorJob(parent = applicationScope.coroutineContext[Job])
                 val discoveryScope = CoroutineScope(context = applicationScope.coroutineContext + discoveryJob)
                 discoverySessionJob = discoveryJob
                 discoveryCoroutineScope = discoveryScope
-                registerNetworkChanges()
-                startMulticastReception(discoveryScope = discoveryScope)
                 periodicAnnouncementJob = launchPeriodicAnnouncements(discoveryScope = discoveryScope)
-                activeDiscoveryGeneration
+                observeDiscoveryRoutes(
+                    discoveryScope = discoveryScope,
+                    expectedDiscoverySession = discoveryJob,
+                    isVpnBypassEnabled = isVpnBypassEnabled,
+                )
 
             }
 
         }
-            .onOk { startedDiscoveryGeneration ->
-
-                if (startedDiscoveryGeneration != null) {
-
-                    announceLocalDevice(
-                        expectedDiscoveryGeneration = startedDiscoveryGeneration,
-                        shouldRequestPeerResponses = true,
-                    )
-
-                }
-
-            }
             .onErr { transferError ->
 
                 stopDiscovery()
@@ -137,14 +140,13 @@ internal class LocalSendPeerDiscovery(
 
                 isDiscoveryEnabled = false
                 activeDiscoveryGeneration += 1
-                networkRebuildJob?.cancel()
-                networkRebuildJob = null
                 periodicAnnouncementJob?.cancel()
                 periodicAnnouncementJob = null
+                httpDiscoveryJob?.cancel()
+                httpDiscoveryJob = null
                 discoverySessionJob?.cancel()
                 discoverySessionJob = null
                 discoveryCoroutineScope = null
-                unregisterNetworkChanges()
                 releaseMulticastResources()
 
             }
@@ -172,103 +174,66 @@ internal class LocalSendPeerDiscovery(
         } ?: return
         activeDiscoveryScope.launch(context = Dispatchers.IO) {
 
-            refreshPeerAddressesAndAnnounce()
+            refreshPeerAddressesAndAnnounce(shouldFindNewPeers = true)
 
         }
 
     }
 
-    // 系统网络监听与重建
-    /** 注册命名的系统网络回调，实际地址查询和套接字重建合并到发现协程。 */
-    private fun registerNetworkChanges() {
-
-        catchingResult(
-            mapError = { error ->
-
-                createDiscoveryError(
-                    message = "无法监听网络变化",
-                    cause = error,
-                )
-
-            },
-        ) {
-
-            val connectivityManager = applicationContext.getSystemService(ConnectivityManager::class.java)
-                ?: return@catchingResult
-            val monitoredDiscoverySession = discoverySessionJob ?: return@catchingResult
-            val networkCallback = LocalSendNetworkCallback(
-                onNetworkChanged = {
-
-                    scheduleNetworkRebuild(expectedDiscoverySession = monitoredDiscoverySession)
-
-                },
-            )
-            connectivityManager.registerDefaultNetworkCallback(networkCallback)
-            networkConnectivityManager = connectivityManager
-            localSendNetworkCallback = networkCallback
-
-        }
-            .onErr { transferError ->
-
-                transferStateStore.reportTransferError(transferError = transferError)
-
-            }
-
-    }
-
-    /** 撤销成功注册的网络监听，失败也清除本地引用，避免旧回调触发新发现会话。 */
-    private fun unregisterNetworkChanges() {
-
-        val registeredNetworkCallback = localSendNetworkCallback
-        val registeredConnectivityManager = networkConnectivityManager
-        localSendNetworkCallback = null
-        networkConnectivityManager = null
-        catchingResult(
-            mapError = { error ->
-
-                createDiscoveryError(
-                    message = "无法注销网络监听",
-                    cause = error,
-                )
-
-            },
-        ) {
-
-            if (registeredNetworkCallback != null) {
-
-                registeredConnectivityManager?.unregisterNetworkCallback(registeredNetworkCallback)
-
-            }
-
-        }
-            .onErr { transferError ->
-
-                transferStateStore.reportTransferError(transferError = transferError)
-
-            }
-
-    }
-
+    // 路由观察与发现重建
     /**
-     * 取消尚未执行的重建，把连续网络事件合并为最后一次事件后的 400 毫秒更新。
+     * 在发现会话内串行应用适配器选择，合并系统连续的链路通知。会话结束时同步取消观察。
      *
-     * @param expectedDiscoverySession 网络回调注册时捕获的发现 Job，必须仍是当前会话才取消旧重建并安排 400 毫秒后的重建。
+     * @param discoveryScope 当前监听周期的发现协程作用域。
+     * @param expectedDiscoverySession 旧会话的迟到结果不得改动新一轮监听器。
+     * @param isVpnBypassEnabled 是否允许自动选择局域网直连适配器。
      */
-    private fun scheduleNetworkRebuild(
-        expectedDiscoverySession: Job
+    @OptIn(FlowPreview::class)
+    private fun observeDiscoveryRoutes(
+        discoveryScope: CoroutineScope,
+        expectedDiscoverySession: Job,
+        isVpnBypassEnabled: Boolean,
     ) {
 
-        synchronized(discoveryLifecycleLock) {
+        discoveryScope.launch(context = Dispatchers.IO) {
 
-            if (!isDiscoveryEnabled || discoverySessionJob !== expectedDiscoverySession) return
-            val activeDiscoveryScope = discoveryCoroutineScope ?: return
-            networkRebuildJob?.cancel()
-            networkRebuildJob = activeDiscoveryScope.launch(context = Dispatchers.IO) {
+            catchingResult(
+                mapError = { cause ->
 
-                delay(timeMillis = 400)
-                rebuildDiscoveryForCurrentNetwork(expectedDiscoverySession = expectedDiscoverySession)
+                    createDiscoveryError(
+                        message = "无法监听网络变化，已使用系统网络",
+                        cause = cause,
+                    )
+
+                },
+            ) {
+
+                networkAdapter
+                    .observeRoutes(isVpnBypassEnabled = isVpnBypassEnabled)
+                    .debounce(timeoutMillis = 400)
+                    .collect { wifiRoute ->
+
+                        rebuildDiscoveryForCurrentNetwork(
+                            expectedDiscoverySession = expectedDiscoverySession,
+                            wifiRoute = wifiRoute,
+                        )
+
+                    }
 
             }
+                .onErr { transferError ->
+
+                    rebuildDiscoveryForCurrentNetwork(
+                        expectedDiscoverySession = expectedDiscoverySession,
+                        wifiRoute = null,
+                    )
+                    if (expectedDiscoverySession.isActive) {
+
+                        transferStateStore.reportTransferError(transferError = transferError)
+
+                    }
+
+                }
 
         }
 
@@ -277,10 +242,12 @@ internal class LocalSendPeerDiscovery(
     /**
      * 地址查询完成后确认发现会话仍属于预期代次，再清除旧设备并重建组播接口。
      *
+     * @param wifiRoute 最新可用的直连链路，null 表示沿用系统路由。
      * @param expectedDiscoverySession 安排重建时的会话标识；地址查询后再次校验，防止已停止任务清空新设备或重建新一轮资源。
      */
     private fun rebuildDiscoveryForCurrentNetwork(
-        expectedDiscoverySession: Job
+        expectedDiscoverySession: Job,
+        wifiRoute: LocalSendWifiRoute?,
     ) {
 
         catchingResult(
@@ -294,13 +261,16 @@ internal class LocalSendPeerDiscovery(
             },
         ) {
 
-            val currentIpAddress = networkAddressResolver.resolveLocalIpAddress()
+            val currentIpAddress = networkAddressResolver.resolveLocalIpAddress(wifiRoute = wifiRoute)
             synchronized(discoveryLifecycleLock) {
 
-                if (!isDiscoveryEnabled || discoverySessionJob !== expectedDiscoverySession) return@synchronized null
+                if (discoverySessionJob !== expectedDiscoverySession || !expectedDiscoverySession.isActive) return@synchronized null
                 val activeDiscoveryScope = discoveryCoroutineScope ?: return@synchronized null
                 activeDiscoveryGeneration += 1
+                httpDiscoveryJob?.cancel()
+                httpDiscoveryJob = null
                 releaseMulticastResources()
+                httpTransport.updateWifiRoute(nextRoute = wifiRoute)
                 transferStateStore.clearDiscoveredPeers(localIpAddress = currentIpAddress)
                 startMulticastReception(discoveryScope = activeDiscoveryScope)
                 activeDiscoveryGeneration
@@ -315,6 +285,10 @@ internal class LocalSendPeerDiscovery(
                     announceLocalDevice(
                         expectedDiscoveryGeneration = rebuiltDiscoveryGeneration,
                         shouldRequestPeerResponses = true,
+                    )
+                    scheduleHttpDiscovery(
+                        expectedDiscoveryGeneration = rebuiltDiscoveryGeneration,
+                        shouldFindNewPeers = true,
                     )
 
                 }
@@ -354,25 +328,33 @@ internal class LocalSendPeerDiscovery(
             wifiMulticastLock = multicastLock
             multicastLock?.setReferenceCounted(false)
             multicastLock?.acquire()
-            val multicastSocket = MulticastSocket(null)
-            discoveryMulticastSocket = multicastSocket
-            multicastSocket.reuseAddress = true
-            multicastSocket.bind(InetSocketAddress(LOCAL_SEND_DISCOVERY_PORT))
-            multicastSocket.timeToLive = 1
-            joinMulticastInterfaces(multicastSocket = multicastSocket)
-                .onOk {
+            // 各端口独立加入组播。默认端口被其他应用独占时，自定义端口仍能收发。
+            var firstFailure: TransferError? = null
+            val receiverGeneration = activeDiscoveryGeneration
+            activeDiscoveryPorts.forEach { discoveryPort ->
 
-                    val receiverDiscoveryGeneration = activeDiscoveryGeneration
-                    multicastReceiveJob = discoveryScope.launch(context = Dispatchers.IO) {
+                openDiscoverySocket(discoveryPort = discoveryPort)
+                    .onOk { multicastSocket ->
 
-                        receivePeerAnnouncements(
-                            multicastSocket = multicastSocket,
-                            expectedDiscoveryGeneration = receiverDiscoveryGeneration,
-                        )
+                        multicastReceivers[multicastSocket] = discoveryScope.launch(context = Dispatchers.IO) {
+
+                            receivePeerAnnouncements(
+                                multicastSocket = multicastSocket,
+                                expectedDiscoveryGeneration = receiverGeneration,
+                            )
+
+                        }
+
+                    }
+                    .onErr { failure ->
+
+                        if (firstFailure == null) firstFailure = failure
 
                     }
 
-                }
+            }
+            val failure = firstFailure
+            if (multicastReceivers.isEmpty() && failure != null) Err(error = failure) else Ok(value = Unit)
 
         }
             .flatten()
@@ -386,80 +368,138 @@ internal class LocalSendPeerDiscovery(
     }
 
     /**
-     * 尝试所有可用网卡；单接口失败不影响其他接口，全失败时保留首个原因及其他失败。
+     * 优先将组播绑定到指定 Wi-Fi。系统拒绝显式绑定时，改用普通套接字在同一网卡上收发公告。
+     * 发现回退只包含设备信息，不会让文件、PIN 或上传令牌跨网络重试。
      *
-     * @param multicastSocket 已绑定发现端口的监听套接字，逐个尝试加入可用网卡上的 LocalSend 组播组。
-     * @return 至少一个网卡加入成功即为 Ok；全部失败或没有可用网卡为 Err，保留首个加入原因及附加原因。
+     * @param wifiRoute 当前发现代次选中的 Wi-Fi 链路，关闭直连时为 null。
+     * @return 尚未占用 UDP 端口的组播套接字，调用方负责关闭。
      */
-    private fun joinMulticastInterfaces(
-        multicastSocket: MulticastSocket
+    private fun createDiscoveryMulticastSocket(
+        wifiRoute: LocalSendWifiRoute?,
+    ): MulticastSocket {
+
+        val multicastSocket = MulticastSocket(null)
+        if (wifiRoute == null || wifiRoute.isBlocked) return multicastSocket
+        return catchingResult(mapError = { it }) {
+
+            wifiRoute.network.bindSocket(multicastSocket)
+            multicastSocket
+
+        }
+            .getOrElse { bindingFailure ->
+
+                multicastSocket.close()
+                if (bindingFailure !is IOException && bindingFailure !is SecurityException) throw bindingFailure
+                MulticastSocket(null)
+
+            }
+
+    }
+
+    /**
+     * 在一个 UDP 端口加入各可用网卡的发现组，绑定失败时立即释放本次套接字。
+     *
+     * @param discoveryPort 接收公告的端口，独立于文件上传使用的 HTTP 端口。
+     * @return 已加入至少一个网卡的套接字，或该端口的绑定及组播错误。
+     */
+    private fun openDiscoverySocket(
+        discoveryPort: Int,
+    ): Result<MulticastSocket, TransferError> = catchingResult(
+        mapError = { cause ->
+
+            createDiscoveryError(
+                message = "无法监听设备发现端口 $discoveryPort",
+                cause = cause,
+            )
+
+        },
+    ) {
+
+        val wifiRoute = httpTransport.wifiRoute
+        val multicastSocket = createDiscoveryMulticastSocket(wifiRoute = wifiRoute)
+        var hasJoinedGroup = false
+        try {
+
+            multicastSocket.reuseAddress = true
+            multicastSocket.bind(InetSocketAddress(discoveryPort))
+            val groupAddress = InetSocketAddress(LOCAL_SEND_MULTICAST_ADDRESS, discoveryPort)
+            tryMulticastOnAvailableInterfaces(
+                wifiRoute = wifiRoute,
+                failureMessage = "没有可用于组播发现的网络接口，可尝试手动连接设备",
+            ) { networkInterface ->
+
+                multicastSocket.joinGroup(groupAddress, networkInterface)
+
+            }
+                .map {
+
+                    hasJoinedGroup = true
+                    multicastSocket
+
+                }
+
+        } finally {
+
+            if (!hasJoinedGroup) multicastSocket.close()
+
+        }
+
+    }
+        .flatten()
+
+    /**
+     * 加入组播和发送公告均尝试所有可用网卡，允许部分网卡不可用。
+     *
+     * @param wifiRoute 与本次套接字绑定一致的路由快照。
+     * @param failureMessage 无可用网卡或全部失败时的用户提示。
+     * @param multicastOperation 对每张网卡执行一次的组播操作。
+     * @return 至少一张网卡成功时为 Ok，否则返回保留首个异常及附加原因的发现错误。
+     */
+    private fun tryMulticastOnAvailableInterfaces(
+        wifiRoute: LocalSendWifiRoute?,
+        failureMessage: String,
+        multicastOperation: (NetworkInterface) -> Unit,
     ): Result<Unit, TransferError> {
 
-        var hasJoinedMulticastGroup = false
-        var firstJoinError: TransferError? = null
-        val multicastGroupAddress = InetSocketAddress(
-            LOCAL_SEND_MULTICAST_ADDRESS,
-            LOCAL_SEND_DISCOVERY_PORT,
-        )
+        var hasSucceeded = false
+        var firstFailure: Throwable? = null
         networkAddressResolver
-            .listMulticastNetworkInterfaces()
-            .forEach { multicastNetworkInterface ->
+            .listMulticastNetworkInterfaces(wifiRoute = wifiRoute)
+            .forEach { networkInterface ->
 
-                catchingResult(
-                    mapError = { error ->
+                catchingResult(mapError = { it }) {
 
-                        createDiscoveryError(
-                            message = "无法在网卡 ${multicastNetworkInterface.name} 加入组播",
-                            cause = error,
-                        )
-
-                    },
-                ) {
-
-                    multicastSocket.joinGroup(
-                        multicastGroupAddress,
-                        multicastNetworkInterface,
-                    )
+                    multicastOperation(networkInterface)
 
                 }
                     .onOk {
 
-                        hasJoinedMulticastGroup = true
+                        hasSucceeded = true
 
                     }
-                    .onErr { transferError ->
+                    .onErr { interfaceFailure ->
 
-                        if (firstJoinError == null) {
+                        val originalFailure = firstFailure
+                        if (originalFailure == null) {
 
-                            firstJoinError = transferError
+                            firstFailure = interfaceFailure
 
-                        } else {
+                        } else if (originalFailure !== interfaceFailure) {
 
-                            transferError.cause?.let {
-
-                                firstJoinError?.cause?.addSuppressed(it)
-
-                            }
+                            originalFailure.addSuppressed(interfaceFailure)
 
                         }
 
                     }
 
             }
-        return if (hasJoinedMulticastGroup) {
-
-            Ok(value = Unit)
-
-        } else {
-
-            Err(
-                error = createDiscoveryError(
-                    message = "没有可用于组播发现的网络接口，可尝试手动连接设备",
-                    cause = firstJoinError?.cause,
-                ),
-            )
-
-        }
+        if (hasSucceeded) return Ok(value = Unit)
+        return Err(
+            error = createDiscoveryError(
+                message = failureMessage,
+                cause = firstFailure,
+            ),
+        )
 
     }
 
@@ -546,11 +586,10 @@ internal class LocalSendPeerDiscovery(
                 charset = Charsets.UTF_8,
             ),
         )
-        val remoteCertificateFingerprint = remoteDeviceInfo.optString("fingerprint")
-        val localCertificateFingerprint = loadLocalCertificateFingerprint()
-        if (remoteCertificateFingerprint.isBlank() ||
-            normalizedFingerprint(value = remoteCertificateFingerprint) == localCertificateFingerprint
-        ) {
+        // 不向仅提供其他协议的端点发起连接，也不将正常的不兼容公告报告为运行错误。
+        if (!protocolCodec.supportsHttp(deviceInfo = remoteDeviceInfo)) return
+        val remoteFingerprint = remoteDeviceInfo.optString("fingerprint")
+        if (remoteFingerprint.isBlank() || remoteFingerprint == transferStateStore.transferState.value.fingerprint) {
 
             return
 
@@ -565,7 +604,6 @@ internal class LocalSendPeerDiscovery(
             if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
             transferStateStore.rememberDiscoveredPeer(
                 discoveredPeer = discoveredPeer,
-                localCertificateFingerprint = localCertificateFingerprint,
             )
             if (remoteDeviceInfo.optBoolean(
                     "announce",
@@ -575,7 +613,6 @@ internal class LocalSendPeerDiscovery(
 
                 registerAnnouncingPeer(
                     discoveredPeer = discoveredPeer,
-                    localCertificateFingerprint = localCertificateFingerprint,
                     expectedDiscoveryGeneration = expectedDiscoveryGeneration,
                 )
 
@@ -586,15 +623,13 @@ internal class LocalSendPeerDiscovery(
     }
 
     /**
-     * 用 HTTP 交换实际设备证书信息；注册失败时通过 announce=false 的组播消息回退回复。
+     * 用 HTTP 交换设备信息；注册失败时通过 announce=false 的组播消息回退回复。
      *
-     * @param discoveredPeer 从公告解码的设备，以其地址发起 HTTP 注册，成功后用真实身份替换公告信息。
-     * @param localCertificateFingerprint 本次公告处理时读取的本机指纹，用于记录注册结果时继续排除自身。
+     * @param discoveredPeer 从公告解码的设备，以其地址发起 HTTP 注册，成功后用注册结果更新公告信息。
      * @param expectedDiscoveryGeneration 发起注册时的网络代次；注册完成后只允许当前代次更新列表或上报错误。
      */
     private fun registerAnnouncingPeer(
         discoveredPeer: Peer,
-        localCertificateFingerprint: String,
         expectedDiscoveryGeneration: Long,
     ) {
 
@@ -609,18 +644,14 @@ internal class LocalSendPeerDiscovery(
 
                     transferStateStore.rememberDiscoveredPeer(
                         discoveredPeer = registeredPeer,
-                        localCertificateFingerprint = localCertificateFingerprint,
                     )
 
                 }
 
             }
-            registrationResult.onErr { transferError ->
+            // 对方可能暂时无法接收 TCP。保留已发现的设备并以组播回应，避免每轮公告都打断用户。
+            registrationResult.onErr {
 
-                reportDiscoveryErrorIfCurrent(
-                    expectedDiscoveryGeneration = expectedDiscoveryGeneration,
-                    transferError = transferError,
-                )
                 announceLocalDevice(
                     expectedDiscoveryGeneration = expectedDiscoveryGeneration,
                     shouldRequestPeerResponses = false,
@@ -647,14 +678,16 @@ internal class LocalSendPeerDiscovery(
             while (isActive) {
 
                 delay(timeMillis = LOCAL_SEND_DISCOVERY_INTERVAL_MILLIS)
-                refreshPeerAddressesAndAnnounce()
+                refreshPeerAddressesAndAnnounce(shouldFindNewPeers = false)
 
             }
 
         }
 
     /** 在锁外查询平台地址，再按发现代次原子更新列表，防止停止后写回旧网络信息。 */
-    private fun refreshPeerAddressesAndAnnounce() {
+    private fun refreshPeerAddressesAndAnnounce(
+        shouldFindNewPeers: Boolean,
+    ) {
 
         val discoveryGeneration = synchronized(discoveryLifecycleLock) {
 
@@ -676,7 +709,7 @@ internal class LocalSendPeerDiscovery(
             },
         ) {
 
-            val localIpAddress = networkAddressResolver.resolveLocalIpAddress()
+            val localIpAddress = networkAddressResolver.resolveLocalIpAddress(wifiRoute = httpTransport.wifiRoute)
             synchronized(discoveryLifecycleLock) {
 
                 if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = discoveryGeneration)) return@synchronized
@@ -686,6 +719,10 @@ internal class LocalSendPeerDiscovery(
             announceLocalDevice(
                 expectedDiscoveryGeneration = discoveryGeneration,
                 shouldRequestPeerResponses = true,
+            )
+            scheduleHttpDiscovery(
+                expectedDiscoveryGeneration = discoveryGeneration,
+                shouldFindNewPeers = shouldFindNewPeers,
             )
 
         }
@@ -701,6 +738,89 @@ internal class LocalSendPeerDiscovery(
     }
 
     /**
+     * 给组播留出回应时间，再由适配器选择可用的补充发现方式。
+     * 同一网络只运行一轮，网络切换时取消旧任务，并在写入设备列表前复核代次。
+     *
+     * @param expectedDiscoveryGeneration 本次公告对应的网络代次。
+     * @param shouldFindNewPeers 启动或用户刷新时为 true，定时公告仅保鲜已有设备。
+     */
+    private fun scheduleHttpDiscovery(
+        expectedDiscoveryGeneration: Long,
+        shouldFindNewPeers: Boolean,
+    ) {
+
+        synchronized(discoveryLifecycleLock) {
+
+            if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
+            if (httpDiscoveryJob?.isActive == true) return
+            val wifiRoute = httpTransport.wifiRoute ?: return
+            val discoveryScope = discoveryCoroutineScope ?: return
+            httpDiscoveryJob = discoveryScope.launch(context = Dispatchers.IO) {
+
+                if (shouldFindNewPeers) delay(timeMillis = 800)
+                val knownPeers = transferStateStore.transferState.value.peers
+                if (!shouldFindNewPeers && knownPeers.isEmpty()) return@launch
+
+                // 单个地址无响应由查询层忽略。平台网络查询异常仅报告一次，并保留原有的组播监听。
+                catchingResult(
+                    mapError = { cause ->
+
+                        createDiscoveryError(
+                            message = "无法通过本地代理发现设备",
+                            cause = cause,
+                        )
+
+                    },
+                ) {
+
+                    networkAdapter
+                        .discoverHttpPeers(
+                            wifiRoute = wifiRoute,
+                            knownPeers = knownPeers,
+                            shouldFindNewPeers = shouldFindNewPeers,
+                            fetchPeerInfo = httpTransport::findLocalSendPeer,
+                        )
+                        .collect { peer ->
+
+                            rememberHttpPeer(
+                                expectedDiscoveryGeneration = expectedDiscoveryGeneration,
+                                peer = peer,
+                            )
+
+                        }
+
+                }
+                    .onErr { transferError ->
+
+                        reportDiscoveryErrorIfCurrent(
+                            expectedDiscoveryGeneration = expectedDiscoveryGeneration,
+                            transferError = transferError,
+                        )
+
+                    }
+
+            }
+
+        }
+
+    }
+
+    /** 在同一临界区核验代次并发布设备，避免旧网络最后一个响应污染新列表。 */
+    private fun rememberHttpPeer(
+        expectedDiscoveryGeneration: Long,
+        peer: Peer,
+    ) {
+
+        synchronized(discoveryLifecycleLock) {
+
+            if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
+            transferStateStore.rememberDiscoveredPeer(discoveredPeer = peer)
+
+        }
+
+    }
+
+    /**
      * 使用独立临时套接字发布本机信息，避免与阻塞接收共享 DatagramSocket 监视器。
      *
      * @param expectedDiscoveryGeneration 公告所属网络代次，发送前及每个网卡发送前均确认仍有效。
@@ -711,13 +831,13 @@ internal class LocalSendPeerDiscovery(
         shouldRequestPeerResponses: Boolean,
     ) {
 
-        if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
-        val hasActiveMulticastSocket = synchronized(discoveryLifecycleLock) {
+        // 在同一临界区确认代次和读取端口，防止旧公告发往重启后的新端口。
+        val (announcementPorts, wifiRoute) = synchronized(discoveryLifecycleLock) {
 
-            discoveryMulticastSocket != null
+            if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
+            activeDiscoveryPorts to httpTransport.wifiRoute
 
         }
-        if (!hasActiveMulticastSocket) return
         catchingResult(
             mapError = { error ->
 
@@ -737,79 +857,41 @@ internal class LocalSendPeerDiscovery(
                 )
                 .toString()
                 .toByteArray(charset = Charsets.UTF_8)
-            MulticastSocket()
+            createDiscoveryMulticastSocket(wifiRoute = wifiRoute)
                 .use { announcementSocket ->
 
+                    announcementSocket.bind(InetSocketAddress(0))
                     announcementSocket.timeToLive = 1
                     val multicastAddress = InetAddress.getByName(LOCAL_SEND_MULTICAST_ADDRESS)
-                    var hasSentAnnouncement = false
-                    var firstAnnouncementError: TransferError? = null
-                    networkAddressResolver
-                        .listMulticastNetworkInterfaces()
-                        .forEach { multicastNetworkInterface ->
+                    val announcementPacket = DatagramPacket(
+                        announcementBytes,
+                        announcementBytes.size,
+                        multicastAddress,
+                        announcementPorts.first(),
+                    )
+                    tryMulticastOnAvailableInterfaces(
+                        wifiRoute = wifiRoute,
+                        failureMessage = "没有可用于发送设备发现消息的网络接口",
+                    ) { multicastNetworkInterface ->
 
-                            if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return@forEach
-                            catchingResult(
-                                mapError = { error ->
+                        if (isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) {
 
-                                    createDiscoveryError(
-                                        message = "无法在网卡 ${multicastNetworkInterface.name} 发布设备信息",
-                                        cause = error,
-                                    )
+                            announcementSocket.networkInterface = multicastNetworkInterface
+                            announcementPorts.forEach { destinationPort ->
 
-                                },
-                            ) {
-
-                                announcementSocket.networkInterface = multicastNetworkInterface
-                                announcementSocket.send(
-                                    DatagramPacket(
-                                        announcementBytes,
-                                        announcementBytes.size,
-                                        multicastAddress,
-                                        LOCAL_SEND_DISCOVERY_PORT,
-                                    ),
-                                )
+                                announcementPacket.port = destinationPort
+                                announcementSocket.send(announcementPacket)
 
                             }
-                                .onOk {
-
-                                    hasSentAnnouncement = true
-
-                                }
-                                .onErr { transferError ->
-
-                                    if (firstAnnouncementError == null) {
-
-                                        firstAnnouncementError = transferError
-
-                                    } else {
-
-                                        transferError.cause?.let {
-
-                                            firstAnnouncementError?.cause?.addSuppressed(it)
-
-                                        }
-
-                                    }
-
-                                }
 
                         }
-                    if (!hasSentAnnouncement) {
-
-                        reportDiscoveryErrorIfCurrent(
-                            expectedDiscoveryGeneration = expectedDiscoveryGeneration,
-                            transferError = createDiscoveryError(
-                                message = "没有可用于发送设备发现消息的网络接口",
-                                cause = firstAnnouncementError?.cause,
-                            ),
-                        )
 
                     }
 
                 }
 
         }
+            .flatten()
             .onErr { transferError ->
 
                 reportDiscoveryErrorIfCurrent(
@@ -831,34 +913,16 @@ internal class LocalSendPeerDiscovery(
         originalFailure: Throwable? = null
     ) {
 
-        multicastReceiveJob?.cancel()
-        multicastReceiveJob = null
-        val closingMulticastSocket = discoveryMulticastSocket
-        val releasingMulticastLock = wifiMulticastLock
-        discoveryMulticastSocket = null
-        wifiMulticastLock = null
-        catchingResult(
-            mapError = { error ->
+        // 网络重建和停止都持有生命周期锁，逐个关闭以唤醒阻塞中的 receive。
+        multicastReceivers.forEach { (socket, receiverJob) ->
 
-                createDiscoveryError(
-                    message = "无法关闭设备发现连接",
-                    cause = error,
-                )
-
-            },
-        ) {
-
-            closingMulticastSocket?.close()
+            receiverJob.cancel()
+            socket.close()
 
         }
-            .onErr { cleanupError ->
-
-                preserveDiscoveryCleanupError(
-                    originalFailure = originalFailure,
-                    cleanupError = cleanupError,
-                )
-
-            }
+        multicastReceivers.clear()
+        val releasingMulticastLock = wifiMulticastLock
+        wifiMulticastLock = null
         catchingResult(
             mapError = { error ->
 

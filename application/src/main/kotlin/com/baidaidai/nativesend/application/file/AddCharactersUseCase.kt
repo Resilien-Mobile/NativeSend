@@ -11,10 +11,14 @@ import javax.inject.Inject
 class AddCharactersUseCase @Inject constructor() {
 
     /**
-     * 校验文字内容并创建 UTF-8 文本共享项；空白内容返回文件领域错误。
+     * 将输入原样附加到名为“文本.txt”的共享项，保留首尾空白和换行。调用方负责将结果加入待发送列表。
      *
-     * @param characters 要原样发送的文字或链接；不能全部为空白，字节长度按 UTF-8 计算。
-     * @return 包含完整文字和实际字节长度的文本共享项；空白输入返回文件领域错误。
+     * ```kotlin
+     * val sharedText = addCharactersUseCase(characters = "会议地点见附件")
+     * ```
+     *
+     * @param characters 要发送的文字或链接，至少包含一个非空白字符。
+     * @return 包含完整原文和 UTF-8 字节长度的 [SharedFile]，空白输入返回 [FileError]。
      */
     operator fun invoke(
         characters: String

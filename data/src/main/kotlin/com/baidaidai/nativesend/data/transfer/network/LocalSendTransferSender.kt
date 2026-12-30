@@ -6,7 +6,6 @@ import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
-import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
@@ -25,10 +24,13 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.content.TextContent
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -38,10 +40,9 @@ import org.json.JSONObject
  *
  * @param context 提供内容解析器，用于上传时打开本地文件 URI；调用方应传应用 Context。
  * @param applicationScope 承载远端取消请求，使清理不依赖已经结束的单次发送协程。
- * @param protocolCodec 编码本机身份、文件清单及 LocalSend 路由。
- * @param httpTransport 执行带对端身份校验的 HTTP 请求，并管理客户端连接。
+ * @param protocolCodec 编码本机设备信息、文件清单及 LocalSend 路由。
+ * @param httpTransport 执行 HTTP 请求，并管理客户端连接。
  * @param transferStateStore 发布逐文件进度、完成状态及独立清理错误事件。
- * @param loadLocalCertificateFingerprint 每次记录注册结果时读取本机指纹，用于排除自身设备。
  */
 internal class LocalSendTransferSender(
     private val context: Context,
@@ -49,7 +50,6 @@ internal class LocalSendTransferSender(
     private val protocolCodec: LocalSendProtocolCodec,
     private val httpTransport: LocalSendHttpTransport,
     private val transferStateStore: LocalSendTransferStateStore,
-    private val loadLocalCertificateFingerprint: () -> String,
 ) {
 
     // 正在发送的批次
@@ -57,19 +57,21 @@ internal class LocalSendTransferSender(
 
     // 批次发送入口
     /**
-     * 按批次校验内容、确认目标、申请接收并串行上传，所有出口均清理本地会话。
+     * 按批次校验内容、申请接收并串行上传，所有出口均清理本地会话。
      *
      * 接收方未选择的文件记为拒绝并继续处理其余文件；实际上传失败会终止本批次。
      *
-     * @param targetPeer 用户选择的目标设备；HTTPS 指纹为空时先注册并记住握手得到的真实身份。
+     * @param targetPeer 用户选择的 HTTP 接收设备，使用发现或手动注册得到的地址和端口。
      * @param sharedFiles 本次发送的完整内容快照，不能为空且每项大小必须非负；被对端拒绝的项也保留在该清单中。
-     * @param receiverPin 接收方要求的 PIN；非空白时仅附加在 prepare-upload 协商请求中。
-     * @return 全部文件成功或对端返回 204 时为 Ok；参数无效、任一文件拒绝、取消或上传失败为 Err，并结束活动记录及清理会话。
+     * @param receiverPin 接收方要求的 PIN，非空白时仅附加在明文 HTTP 协商请求中。
+     * @param onSessionStarted 在 IO 线程发布等待记录后回调本地批次标识，用于关联进度和整批取消。
+     * @return 全部成功或对端返回 204 时为 Ok；校验失败、文件拒绝、用户取消或上传失败为 Err。父协程取消在清理后继续传播。
      */
     suspend fun sendFiles(
         targetPeer: Peer,
         sharedFiles: List<SharedFile>,
         receiverPin: String?,
+        onSessionStarted: (String) -> Unit,
     ): Result<Unit, TransferError> {
 
         validateSharedFiles(sharedFiles = sharedFiles)
@@ -78,65 +80,93 @@ internal class LocalSendTransferSender(
                 return Err(error = it)
 
             }
-        var outgoingTransferSession: OutgoingTransferSession? = null
+        return catchingResult(mapError = ::createSendingError) {
+
+            withContext(context = Dispatchers.IO) {
+
+                sendFileBatch(
+                    targetPeer = targetPeer,
+                    sharedFiles = sharedFiles,
+                    receiverPin = receiverPin,
+                    onSessionStarted = onSessionStarted,
+                )
+
+            }
+
+        }
+            .flatten()
+
+    }
+
+    /**
+     * 为已选择的设备登记发送会话，确保协商、上传、取消和异常退出均释放本地资源。
+     *
+     * @param targetPeer 本批次的 HTTP 接收设备。
+     * @param sharedFiles 当前批次完整文件快照，用于登记等待记录和提交清单。
+     * @param receiverPin 仅在首次协商时携带的可选 PIN。
+     * @param onSessionStarted 在首次请求前交付已登记且可取消的本地批次标识。
+     * @return 上传结果或协商、上传失败原因。父协程取消会清理两端会话并继续传播。
+     */
+    private suspend fun sendFileBatch(
+        targetPeer: Peer,
+        sharedFiles: List<SharedFile>,
+        receiverPin: String?,
+        onSessionStarted: (String) -> Unit,
+    ): Result<Unit, TransferError> {
+
+        // 在构造包含清单与 PIN 的请求之前完成无正文探测，之后不跨路由重放。
+        val httpRoute = httpTransport
+            .resolveHttpRoute(targetPeer = targetPeer)
+            .getOrElse { error -> return Err(error = error) }
+        val sendingSession = createOutgoingTransferSession(
+            targetPeer = targetPeer,
+            httpRoute = httpRoute,
+        )
+        var sendingFailure: TransferError? = null
         return try {
 
-            catchingResult(mapError = { error ->
+            transferStateStore.addWaitingTransferRecords(
+                sessionId = sendingSession.localSessionId,
+                peer = targetPeer,
+                direction = Direction.Send,
+                sharedFiles = sharedFiles,
+            )
+            catchingResult(mapError = ::createSendingError) {
 
-                createSendingError(error = error)
+                // 回调时即可按该批次取消，发出协商请求前会再次检查取消状态。
+                onSessionStarted(sendingSession.localSessionId)
+                requestFileTransferPreparation(
+                    sendingSession = sendingSession,
+                    sharedFiles = sharedFiles,
+                    receiverPin = receiverPin,
+                )
+                    .andThen { preparation ->
 
-            }) {
+                        sendPreparedFiles(
+                            sendingSession = sendingSession,
+                            sharedFiles = sharedFiles,
+                            preparation = preparation,
+                        )
 
-                withContext(context = Dispatchers.IO) {
-
-                    resolveVerifiedTargetPeer(targetPeer = targetPeer)
-                        .andThen { verifiedTargetPeer ->
-
-                            val sendingSession = createOutgoingTransferSession(targetPeer = verifiedTargetPeer)
-                            outgoingTransferSession = sendingSession
-                            createSendingTransferRecords(
-                                sendingSession = sendingSession,
-                                sharedFiles = sharedFiles,
-                            )
-                            requestFileTransferPreparation(
-                                sendingSession = sendingSession,
-                                sharedFiles = sharedFiles,
-                                receiverPin = receiverPin,
-                            )
-                                .andThen { preparation ->
-
-                                    sendPreparedFiles(
-                                        sendingSession = sendingSession,
-                                        sharedFiles = sharedFiles,
-                                        preparation = preparation,
-                                    )
-
-                                }
-
-                        }
-
-                }
+                    }
 
             }
                 .flatten()
                 .onErr { transferError ->
 
-                    outgoingTransferSession?.let { sendingSession ->
-
-                        failOutgoingTransferSession(
-                            sendingSession = sendingSession,
-                            transferError = transferError,
-                        )
-
-                    }
+                    sendingFailure = transferError
 
                 }
 
         } finally {
 
-            outgoingTransferSession?.let { sendingSession ->
+            outgoingTransferSessions.remove(sendingSession.localSessionId)
+            if (!sendingSession.hasFinishedUploadingAcceptedFiles.get()) {
 
-                releaseOutgoingTransferSession(sendingSession = sendingSession)
+                finishInterruptedBatch(
+                    sendingSession = sendingSession,
+                    transferError = sendingFailure,
+                )
 
             }
 
@@ -159,11 +189,7 @@ internal class LocalSendTransferSender(
             ?.let { sendingSession ->
 
                 sendingSession.isCancelled.set(true)
-                sendingSession.activeRequestJobs.forEach { requestJob ->
-
-                    requestJob.cancel()
-
-                }
+                sendingSession.activeRequestJob?.cancel()
                 transferStateStore.finishActiveSessionTransfers(
                     sessionId = localSessionId,
                     finalStatus = TransferStatus.Cancelled,
@@ -178,7 +204,6 @@ internal class LocalSendTransferSender(
     fun cancelAllOutgoingTransfers() {
 
         outgoingTransferSessions.keys
-            .toList()
             .forEach { localSessionId ->
 
                 cancelOutgoingTransfer(transferRecordId = localSessionId)
@@ -221,82 +246,27 @@ internal class LocalSendTransferSender(
     }
 
     /**
-     * 对缺少 HTTPS 指纹的设备先注册，再记录真实证书对应的设备信息。
-     *
-     * @param targetPeer 待发送设备；仅 HTTPS 且缺少指纹时发起注册，其他设备保持原样。
-     * @return Ok 携带可继续发送的设备，注册成功还会更新发现列表；注册或身份校验失败为 Err。
-     */
-    private suspend fun resolveVerifiedTargetPeer(
-        targetPeer: Peer
-    ): Result<Peer, TransferError> =
-        if (targetPeer.protocol == "https" && targetPeer.fingerprint.isBlank()) {
-
-            httpTransport
-                .registerPeerWithDeviceInfo(targetPeer = targetPeer)
-                .onOk { verifiedTargetPeer ->
-
-                    transferStateStore.rememberDiscoveredPeer(
-                        discoveredPeer = verifiedTargetPeer,
-                        localCertificateFingerprint = loadLocalCertificateFingerprint(),
-                    )
-
-                }
-
-        } else {
-
-            Ok(value = targetPeer)
-
-        }
-
-    /**
      * 为本次发送分配本地批次 ID，并注册到可取消的发送会话集合。
      *
-     * @param targetPeer 已确认身份的接收设备，后续协商、上传及取消均使用该地址和指纹。
+     * @param targetPeer 接收设备，后续协商、上传及撤销均使用该地址和端口。
+     * @param httpRoute 本次发送确认的网络快照，切网后不得重用。
      * @return 具有新 UUID 的本地会话；返回前已加入可取消会话集合，由发送入口最终移除。
      */
     private fun createOutgoingTransferSession(
-        targetPeer: Peer
+        targetPeer: Peer,
+        httpRoute: LocalSendHttpRoute,
     ): OutgoingTransferSession = OutgoingTransferSession(
         localSessionId = UUID
             .randomUUID()
             .toString(),
         targetPeer = targetPeer,
+        httpRoute = httpRoute,
     )
         .also { sendingSession ->
 
             outgoingTransferSessions[sendingSession.localSessionId] = sendingSession
 
         }
-
-    /**
-     * 为本批次每个文件建立等待记录，同时保存对端平台与形态，记录 ID 由批次与文件 ID 组成。
-     *
-     * @param sendingSession 已注册的发送批次，提供记录 ID 前缀与接收设备名称。
-     * @param sharedFiles 完整待发送清单，每项立即在状态存储中创建 Waiting 记录，尚不读取文件内容。
-     */
-    private fun createSendingTransferRecords(
-        sendingSession: OutgoingTransferSession,
-        sharedFiles: List<SharedFile>,
-    ) {
-
-        sharedFiles.forEach { sharedFile ->
-
-            transferStateStore.addTransferRecord(
-                transferRecord = TransferRecord(
-                    id = "${sendingSession.localSessionId}:${sharedFile.id}",
-                    fileName = sharedFile.name,
-                    peerName = sendingSession.targetPeer.alias,
-                    peerDevicePlatform = sendingSession.targetPeer.devicePlatform,
-                    peerDeviceType = sendingSession.targetPeer.deviceType,
-                    direction = Direction.Send,
-                    totalBytes = sharedFile.size,
-                    mimeType = sharedFile.mimeType,
-                ),
-            )
-
-        }
-
-    }
 
     // 接收协商与结果解释
     /**
@@ -375,7 +345,7 @@ internal class LocalSendTransferSender(
      *
      * @param sendingSession 协商所属批次；401、403、409 会将其仍活动的记录标为 Rejected。
      * @param httpResponse prepare-upload 的未消费响应；成功正文只在此处读取，204 无需读取正文。
-     * @return 204 返回已完成的 Ok，其他成功响应返回会话 ID 与文件令牌的 Ok；拒绝或非成功状态返回 Err，元数据异常交请求边界转换。
+     * @return 204 返回已完成的 Ok，其他成功响应登记远端会话后返回文件令牌；拒绝或非成功状态为 Err。
      */
     private suspend fun decodePreparationResponse(
         sendingSession: OutgoingTransferSession,
@@ -423,10 +393,11 @@ internal class LocalSendTransferSender(
 
         }
         val preparationJson = httpTransport.readResponseJson(httpResponse = httpResponse)
+        // 先登记远端会话，令牌解析失败或登记后取消时仍能向对端撤销。
+        sendingSession.remoteSessionId = preparationJson.getString("sessionId")
         val acceptedFileTokensJson = preparationJson.getJSONObject("files")
         return Ok(
             value = OutgoingTransferPreparation(
-                remoteSessionId = preparationJson.getString("sessionId"),
                 acceptedFileTokens = acceptedFileTokensJson
                     .keys()
                     .asSequence()
@@ -444,9 +415,9 @@ internal class LocalSendTransferSender(
     /**
      * 处理无需上传的协商结果，或按原始清单顺序上传接收方接受的文件。
      *
-     * @param sendingSession 当前本地发送会话；普通协商会写入 remoteSessionId，204 会设置上传完成标记并完成所有记录。
+     * @param sendingSession 当前本地发送会话；普通协商已写入 remoteSessionId，204 会设置上传完成标记并完成所有记录。
      * @param sharedFiles 原始完整清单，仍包含接收方未接受的文件；上传阶段按此顺序处理，并将缺少令牌的项标为拒绝。
-     * @param preparation 对端协商结果：204 表示无需上传，否则包含远端会话 ID 及接受文件的逐项上传令牌。
+     * @param preparation 对端协商结果，204 表示无需上传，否则携带各个已接受文件的上传令牌。
      * @return 无需上传或全部接受文件成功且没有拒绝项时为 Ok；会话已取消、存在拒绝项或上传失败为 Err。
      */
     private suspend fun sendPreparedFiles(
@@ -475,7 +446,6 @@ internal class LocalSendTransferSender(
             return Ok(value = Unit)
 
         }
-        sendingSession.remoteSessionId = preparation.remoteSessionId
         return uploadAcceptedFiles(
             sendingSession = sendingSession,
             sharedFiles = sharedFiles,
@@ -542,7 +512,7 @@ internal class LocalSendTransferSender(
     /**
      * 标记单个文件传输中，将流式正文交给 Ktor，并在成功响应后标为完成。
      *
-     * @param sendingSession 文件所属批次，提供目标地址、远端会话 ID 以及可取消请求集合。
+     * @param sendingSession 文件所属批次，提供目标地址、远端会话 ID 和当前请求的取消入口。
      * @param sharedFile 已被对端接受的单个文件；调用时先标为 Transferring，成功响应且会话未取消后才标为 Completed。
      * @param uploadToken 协商结果中与该文件 ID 对应的临时凭据，不可复用于其他文件。
      * @return 2xx 响应并且会话仍有效时为 Ok；非成功状态、请求失败或期间取消时为 Err。
@@ -644,13 +614,13 @@ internal class LocalSendTransferSender(
 
     // 可取消请求资源
     /**
-     * 为单次请求建立可取消的 Job，并在所有响应出口移出批次资源集合。
+     * 每次串行请求使用独立的结构化子作用域，避免用自建 Job 替换调用协程的父子关系。
      *
      * @param ResponseValue 响应消费回调产生的值类型，可包含尚未展开的领域 Result。
      * @param sendingSession 请求所属批次，登记子 Job 以支持整批取消，并在 finally 中移除该 Job。
      * @param httpRequest 已配置目标路由、方法与正文的单次请求，由 HTTP 层执行。
      * @param readResponse 在响应资源有效期间消费状态或正文；不得把仍需读取的响应流带到回调外。
-     * @return Ok 携带回调结果；批次已取消、传输失败或回调抛出异常时为 Err，请求 Job 始终清理。
+     * @return Ok 携带回调结果；用户取消批次或请求失败为 Err。父协程取消正常传播。
      */
     private suspend fun <ResponseValue> executeSessionRequest(
         sendingSession: OutgoingTransferSession,
@@ -658,39 +628,54 @@ internal class LocalSendTransferSender(
         readResponse: suspend (HttpResponse) -> ResponseValue,
     ): Result<ResponseValue, TransferError> {
 
-        ensureOutgoingSessionActive(sendingSession = sendingSession)
-            .getOrElse {
-
-                return Err(error = it)
-
-            }
-        val requestJob = Job(parent = currentCoroutineContext()[Job])
-        sendingSession.activeRequestJobs.add(requestJob)
         return try {
 
-            catchingResult(mapError = { error ->
+            coroutineScope {
 
-                createSendingError(error = error)
+                // 先登记后检查，避免用户取消恰好发生在登记前，使请求继续等待对端。
+                sendingSession.activeRequestJob = coroutineContext.job
+                ensureOutgoingSessionActive(sendingSession = sendingSession)
+                    .andThen {
 
-            }) {
+                        httpTransport.executePeerRequest(
+                            httpRoute = sendingSession.httpRoute,
+                            httpRequest = httpRequest,
+                            readResponse = readResponse,
+                        )
 
-                withContext(context = requestJob) {
+                    }
 
-                    httpTransport.executePeerRequest(
-                        targetPeer = sendingSession.targetPeer,
-                        httpRequest = httpRequest,
-                        readResponse = readResponse,
-                    )
+            }
+
+        } catch (cancellation: CancellationException) {
+
+            // 只有独立的用户撤销才能作为领域结果返回，外部协程取消必须继续传播。
+            currentCoroutineContext()
+                .ensureActive()
+            when {
+
+                sendingSession.isCancelled.get() -> {
+
+                    Err(error = TransferError(message = "传输已取消"))
+
+                }
+                sendingSession.httpRoute.wifiRoute != null &&
+                    sendingSession.httpRoute.wifiRoute !== httpTransport.wifiRoute -> {
+
+                    Err(error = TransferError(message = "Wi-Fi 网络已变化，请重新选择设备"))
+
+                }
+                else -> {
+
+                    throw cancellation
 
                 }
 
             }
-                .flatten()
 
         } finally {
 
-            sendingSession.activeRequestJobs.remove(requestJob)
-            requestJob.complete()
+            sendingSession.activeRequestJob = null
 
         }
 
@@ -757,26 +742,22 @@ internal class LocalSendTransferSender(
         }
 
     /**
-     * 更新仍在等待或传输的记录，并安排远端会话清理；原始发送失败由发送入口返回，清理失败保留原原因或独立上报。
+     * 结束尚未完成的文件并请求远端清理，已完成和已拒绝记录不被覆盖。
      *
-     * @param sendingSession 需要结束的批次；仅活动记录变为 Failed 或 Cancelled，并取消剩余请求 Job。
-     * @param transferError 本次原始领域失败，消息写入记录；远端撤销失败的 cause 优先附加到该错误的 cause。
+     * @param sendingSession 已退出上传管线但还未完整提交的批次。
+     * @param transferError 正常返回的领域失败；协程取消等提前退出没有领域失败，按取消结束活动记录。
      */
-    private fun failOutgoingTransferSession(
+    private fun finishInterruptedBatch(
         sendingSession: OutgoingTransferSession,
-        transferError: TransferError,
+        transferError: TransferError?,
     ) {
 
+        val isCancelled = transferError == null || sendingSession.isCancelled.get()
         transferStateStore.finishActiveSessionTransfers(
             sessionId = sendingSession.localSessionId,
-            finalStatus = if (sendingSession.isCancelled.get()) TransferStatus.Cancelled else TransferStatus.Failed,
-            failureMessage = transferError.message,
+            finalStatus = if (isCancelled) TransferStatus.Cancelled else TransferStatus.Failed,
+            failureMessage = transferError?.message,
         )
-        sendingSession.activeRequestJobs.forEach { requestJob ->
-
-            requestJob.cancel()
-
-        }
         scheduleRemoteSessionCancellation(
             sendingSession = sendingSession,
             originalTransferError = transferError,
@@ -815,7 +796,7 @@ internal class LocalSendTransferSender(
 
                         cleanupError.cause?.let {
 
-                            originalFailureCause.addSuppressed(it)
+                            if (originalFailureCause !== it) originalFailureCause.addSuppressed(it)
 
                         }
 
@@ -832,9 +813,9 @@ internal class LocalSendTransferSender(
     }
 
     /**
-     * 构造取消请求并用自有临时客户端确认撤销；引擎停止后也不会重新创建普通连接缓存。
+     * 构造取消请求并用自有临时客户端确认撤销；引擎停止后也不会重新创建共享客户端。
      *
-     * @param sendingSession 提供需要撤销的接收设备身份和路由，不使用已取消批次的请求 Job。
+     * @param sendingSession 提供需要撤销的接收设备地址和路由，不使用已取消批次的请求 Job。
      * @param remoteSessionId 接收方协商时签发的会话 ID，作为 cancel 路由的 sessionId 参数。
      * @return 对端确认 2xx 且临时客户端完成关闭时为 Ok；请求、响应校验或资源关闭失败时为 Err。
      */
@@ -876,7 +857,7 @@ internal class LocalSendTransferSender(
 
             }
         httpTransport.executePeerCleanupRequest(
-            targetPeer = sendingSession.targetPeer,
+            httpRoute = sendingSession.httpRoute,
             httpRequest = cancellationRequest,
         ) { httpResponse ->
 
@@ -890,25 +871,6 @@ internal class LocalSendTransferSender(
 
     }
         .flatten()
-
-    /**
-     * 取消剩余请求资源并移除本地会话，已经完成的文件记录仍保留。
-     *
-     * @param sendingSession 本次发送持有的本地会话；取消并清空剩余请求 Job，再从注册表移除，保留已发布的文件记录。
-     */
-    private fun releaseOutgoingTransferSession(
-        sendingSession: OutgoingTransferSession
-    ) {
-
-        sendingSession.activeRequestJobs.forEach { requestJob ->
-
-            requestJob.cancel()
-
-        }
-        sendingSession.activeRequestJobs.clear()
-        outgoingTransferSessions.remove(sendingSession.localSessionId)
-
-    }
 
     /**
      * 将请求体 I/O 适配失败还原成原领域对象，其余异常保留 cause 后返回。

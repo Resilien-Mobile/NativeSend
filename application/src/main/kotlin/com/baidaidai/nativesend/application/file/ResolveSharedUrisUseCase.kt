@@ -16,14 +16,19 @@ class ResolveSharedUrisUseCase @Inject constructor(
 ) {
 
     /**
-     * 解析系统分享或选择器返回的 URI，保留可读取内容及各项解析错误。
+     * 保留相同 URI 的首次出现，按照原顺序准备待发送文件。部分解析失败时调用方仍可使用成功项。
      *
-     * @param sharedUris 系统分享或选择器给出的 URI 字符串；按输入顺序尝试解析，单项失败保留在结果中。
-     * @return 可发送内容与逐项解析错误；批次操作无法完成时返回文件领域错误。
+     * ```kotlin
+     * val selectionResult = resolveSharedUrisUseCase(sharedUris = selectedUris)
+     * ```
+     *
+     * @param sharedUris 来自系统分享或选择器且已获得读取授权的 URI 字符串列表。
+     * @return 可发送内容与逐项解析错误。空输入返回空结果，全部解析失败或批次处理失败时返回 [FileError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend operator fun invoke(
         sharedUris: List<String>
     ): Result<FileSelectionResult, FileError> =
-        fileGateway.resolveSharedUris(sharedUris = sharedUris)
+        fileGateway.resolveSharedUris(sharedUris = sharedUris.distinct())
 
 }

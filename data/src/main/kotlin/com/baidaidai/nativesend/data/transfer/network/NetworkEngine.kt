@@ -1,6 +1,7 @@
 package com.baidaidai.nativesend.data.transfer.network
 
 import android.content.Context
+import com.baidaidai.nativesend.core.di.ApplicationScope
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
@@ -12,31 +13,37 @@ import com.github.michaelbull.result.flatten
 import com.github.michaelbull.result.map
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * 组合网络组件并管理整体启停；发现、协议、发送和接收逻辑分别由专属组件负责。
  *
  * @param context 供身份存储、系统网络服务和内容解析使用的应用 Context，生命周期覆盖整个网络引擎。
- * @param applicationScope 承载端口变更重启、发现会话、超时回收和远端取消等应用级任务。
+ * @param applicationScope 承载发现会话、超时回收和远端取消等应用级任务。
+ * @param networkAdapter 设备发现与 HTTP 传输共用的局域网适配器。
  */
-class NetworkEngine(
-    private val context: Context,
-    private val applicationScope: CoroutineScope,
+@Singleton
+class NetworkEngine @Inject internal constructor(
+    @ApplicationContext context: Context,
+    @ApplicationScope applicationScope: CoroutineScope,
+    networkAdapter: LocalSendNetworkAdapter,
 ) {
 
     // 本机配置与生命周期
     @Volatile private var appSettings = AppSettings()
+    // 序列化监听器的创建、所有权移交和关闭，防止旧启动的清理误关新实例。
     private val engineLifecycleLock = Any()
-    private val localIdentity by lazy {
+    private val localDeviceFingerprint by lazy {
 
-        LocalIdentity(context = context)
+        getOrCreateLocalDeviceFingerprint(context = context)
 
     }
-    private var httpsServer: KtorLocalSendServer? = null
+    private var httpServer: KtorLocalSendServer? = null
 
     // 协议与共享传输数据
     private val transferStateStore = LocalSendTransferStateStore()
@@ -46,19 +53,11 @@ class NetworkEngine(
             appSettings
 
         },
-        loadLocalIdentity = {
-
-            localIdentity
-
-        },
+        loadLocalDeviceFingerprint = { localDeviceFingerprint },
     )
     private val httpTransport = LocalSendHttpTransport(
         protocolCodec = protocolCodec,
-        loadLocalIdentity = {
-
-            localIdentity
-
-        },
+        networkAdapter = networkAdapter,
     )
     private val networkAddressResolver = LocalNetworkAddressResolver(context = context)
 
@@ -82,11 +81,6 @@ class NetworkEngine(
             appSettings
 
         },
-        loadLocalCertificateFingerprint = {
-
-            localIdentity.fingerprint
-
-        },
     )
     private val transferSender = LocalSendTransferSender(
         context = context,
@@ -94,11 +88,6 @@ class NetworkEngine(
         protocolCodec = protocolCodec,
         httpTransport = httpTransport,
         transferStateStore = transferStateStore,
-        loadLocalCertificateFingerprint = {
-
-            localIdentity.fingerprint
-
-        },
     )
     private val peerDiscovery = LocalSendPeerDiscovery(
         context = context,
@@ -106,22 +95,13 @@ class NetworkEngine(
         protocolCodec = protocolCodec,
         httpTransport = httpTransport,
         transferStateStore = transferStateStore,
-        loadLocalCertificateFingerprint = {
-
-            localIdentity.fingerprint
-
-        },
         networkAddressResolver = networkAddressResolver,
+        networkAdapter = networkAdapter,
     )
     private val requestRouter = LocalSendRequestRouter(
         protocolCodec = protocolCodec,
         transferReceiver = transferReceiver,
         transferStateStore = transferStateStore,
-        loadLocalCertificateFingerprint = {
-
-            localIdentity.fingerprint
-
-        },
     )
 
     // 对外只读数据和独立事件
@@ -131,52 +111,68 @@ class NetworkEngine(
 
     // 网络引擎启动与配置同步
     /**
-     * 在 IO 调度器启动 HTTPS 与发现服务；失败时只清理由本次启动创建的监听器。
+     * 在 IO 调度器启动 HTTP 与发现服务；失败时只清理由本次启动创建的监听器。
      *
      * @param appSettings 本次启用的监听端口与收发策略，先保存为当前配置；已有监听器时不重复创建。
-     * @return HTTPS 监听成功并安排接收回收与设备发现时为 Ok，发现失败单独上报；监听启动失败时为 Err，并回滚本次资源。
+     * @return HTTP 监听成功并安排接收回收与设备发现时为 Ok，发现失败单独上报；监听启动失败时为 Err，并回滚本次资源。
      */
     suspend fun start(
         appSettings: AppSettings
     ): Result<Unit, TransferError> {
 
-        var createdHttpsServer: KtorLocalSendServer? = null
-        return catchingResult(
-            mapError = { error ->
+        var createdHttpServer: KtorLocalSendServer? = null
+        return try {
 
-                TransferError(
-                    message = "无法启动局域网服务：${error.message ?: "请重新打开应用"}",
-                    cause = error,
-                )
+            catchingResult(
+                mapError = { error ->
 
-            },
-        ) {
+                    TransferError(
+                        message = "无法启动局域网服务：${error.message ?: "请重新打开应用"}",
+                        cause = error,
+                    )
 
-            withContext(context = Dispatchers.IO) {
+                },
+            ) {
+
+                withContext(context = Dispatchers.IO) {
+
+                    synchronized(engineLifecycleLock) {
+
+                        this@NetworkEngine.appSettings = appSettings
+                        if (httpServer != null) return@synchronized Ok(value = Unit)
+                        val newHttpServer = createHttpServer(serverPort = appSettings.port)
+                        createdHttpServer = newHttpServer
+                        startNetworkServices(
+                            newHttpServer = newHttpServer,
+                            listenPort = appSettings.port,
+                        )
+
+                    }
+
+                }
+
+            }
+                .flatten()
+                .onOk {
+
+                    createdHttpServer = null
+
+                }
+
+        } finally {
+
+            // 切回调用方线程时仍可能被取消，只回收尚未移交且仍为当前实例的监听器。
+            createdHttpServer?.let { unclaimedServer ->
 
                 synchronized(engineLifecycleLock) {
 
-                    this@NetworkEngine.appSettings = appSettings
-                    if (httpsServer != null) return@synchronized Ok(value = Unit)
-                    val newHttpsServer = createHttpsServer(serverPort = appSettings.port)
-                    createdHttpsServer = newHttpsServer
-                    startNetworkServices(newHttpsServer = newHttpsServer)
+                    if (httpServer === unclaimedServer) stopNetworkServices()
 
                 }
 
             }
 
         }
-            .flatten()
-            .onErr {
-
-                synchronized(engineLifecycleLock) {
-
-                    if (createdHttpsServer != null && httpsServer === createdHttpsServer) stopNetworkServices()
-
-                }
-
-            }
 
     }
 
@@ -192,9 +188,9 @@ class NetworkEngine(
     }
 
     /**
-     * 更新运行时偏好，接收政策即时生效；端口改变时重启监听器。
+     * 更新运行时偏好，接收策略即时生效。端口或直连策略变化由运行时协调器串行停止和启动监听器。
      *
-     * @param appSettings 最新运行时配置；接收策略立即同步，端口改变时在应用作用域重启，别名改变时刷新设备公告。
+     * @param appSettings 最新运行时配置；别名变化时刷新设备公告，避免额外创建与生命周期竞争的重启任务。
      */
     fun syncSettings(
         appSettings: AppSettings
@@ -203,26 +199,7 @@ class NetworkEngine(
         val previousSettings = this.appSettings
         this.appSettings = appSettings
         transferReceiver.syncReceivingPolicy(appSettings = appSettings)
-        val shouldRestartServer = synchronized(engineLifecycleLock) {
-
-            previousSettings.port != appSettings.port && httpsServer != null
-
-        }
-        if (shouldRestartServer) {
-
-            applicationScope.launch(context = Dispatchers.IO) {
-
-                stop()
-                start(appSettings = appSettings)
-                    .onErr { transferError ->
-
-                        transferStateStore.reportTransferError(transferError = transferError)
-
-                    }
-
-            }
-
-        } else if (previousSettings.alias != appSettings.alias) {
+        if (previousSettings.alias != appSettings.alias) {
 
             peerDiscovery.refreshDiscoveredPeers()
 
@@ -237,7 +214,7 @@ class NetworkEngine(
     /**
      * 注册手动输入的设备地址，并将成功返回的设备信息写入发现列表。
      *
-     * @param deviceAddress 用户输入的设备 IP、主机或 http/https 地址，交由传输层校验和注册。
+     * @param deviceAddress 用户输入的设备 IP、主机或 HTTP 地址，交由传输层校验和注册。
      * @return 注册成功并更新设备列表时为 Ok；地址或连接失败时为 Err，不发布额外重复错误事件。
      */
     suspend fun registerPeer(
@@ -245,17 +222,11 @@ class NetworkEngine(
     ): Result<Unit, TransferError> =
         httpTransport
             .registerPeerByAddress(deviceAddress = deviceAddress)
-            .onOk { discoveredPeer ->
+            .map { discoveredPeer ->
 
                 transferStateStore.rememberDiscoveredPeer(
                     discoveredPeer = discoveredPeer,
-                    localCertificateFingerprint = localIdentity.fingerprint,
                 )
-
-            }
-            .map {
-
-                Unit
 
             }
 
@@ -263,19 +234,22 @@ class NetworkEngine(
     /**
      * 将发送批次交给发送协调器，保留领域 Result 作为调用方的唯一失败入口。
      *
-     * @param targetPeer 用户选中的接收设备，缺少 HTTPS 指纹时发送器会先确认设备身份。
+     * @param targetPeer 用户选中的接收设备，仅使用 HTTP 端点。
      * @param sharedFiles 完整待发送清单，不能为空且每项大小非负；拒绝项继续保留为单文件记录。
      * @param receiverPin 接收端可选 PIN，只参与 prepare-upload 协商。
+     * @param onSessionStarted 发送器登记等待记录后，在 IO 线程回调一次本地批次标识。
      * @return 全部成功或对端无需上传时为 Ok；校验、拒绝、取消和上传失败为 Err，资源由发送器最终释放。
      */
     suspend fun sendFiles(
         targetPeer: Peer,
         sharedFiles: List<SharedFile>,
         receiverPin: String?,
+        onSessionStarted: (String) -> Unit,
     ): Result<Unit, TransferError> = transferSender.sendFiles(
         targetPeer = targetPeer,
         sharedFiles = sharedFiles,
         receiverPin = receiverPin,
+        onSessionStarted = onSessionStarted,
     )
 
     /**
@@ -295,7 +269,7 @@ class NetworkEngine(
     /**
      * 按记录所属批次同时尝试取消发送或接收，实际会话组件负责资源清理。
      *
-     * @param transferId 本地“批次 ID:文件 ID”记录标识，分别尝试定位发送和接收批次并取消整批，未匹配方向忽略。
+     * @param transferId 本地批次 ID 或“批次 ID:文件 ID”记录标识，未匹配的方向忽略。
      */
     fun cancelTransfer(
         transferId: String
@@ -308,16 +282,15 @@ class NetworkEngine(
 
     // 监听器创建与统一资源生命周期
     /**
-     * 绑定实际协议路由与错误事件，创建仅监听 HTTPS 的服务端适配器。
+     * 绑定实际协议路由与错误事件，创建仅监听 HTTP 的服务端适配器。
      *
-     * @param serverPort 当前设置中的监听端口，将用于 Ktor SSL 连接器。
-     * @return 绑定本机身份、请求路由和领域错误回调的未启动 HTTPS 服务端，所有权交给引擎生命周期管理。
+     * @param serverPort 当前设置中的监听端口，将用于 Ktor HTTP 连接器。
+     * @return 绑定请求路由和领域错误回调的未启动 HTTP 服务端，所有权交给引擎生命周期管理。
      */
-    private fun createHttpsServer(
+    private fun createHttpServer(
         serverPort: Int
     ): KtorLocalSendServer = KtorLocalSendServer(
         port = serverPort,
-        identity = localIdentity,
         handleRequest = requestRouter::routeRequest,
         reportError = transferStateStore::reportTransferError,
     )
@@ -325,28 +298,33 @@ class NetworkEngine(
     /**
      * 发布监听器所有权，成功后启动各后台职责；半启动状态在锁内回滚。
      *
-     * @param newHttpsServer 本次创建且尚未启动的服务端，在生命周期锁内登记所有权，失败时回滚全部已启动职责。
+     * @param newHttpServer 本次创建且尚未启动的服务端，在生命周期锁内登记所有权，失败时回滚全部已启动职责。
+     * @param listenPort 创建本次 HTTP 监听器时的端口快照，UDP 同时使用实际端口和标准发现端口。
      * @return 监听启动成功时为 Ok；监听启动失败为 Err，finally 保证不留下半启动网络资源。
      */
     private fun startNetworkServices(
-        newHttpsServer: KtorLocalSendServer
+        newHttpServer: KtorLocalSendServer,
+        listenPort: Int,
     ): Result<Unit, TransferError> {
 
         var isStartupCompleted = false
-        httpsServer = newHttpsServer
+        httpServer = newHttpServer
         return try {
 
             httpTransport.openPeerConnections()
-            newHttpsServer
+            newHttpServer
                 .start()
                 .onOk {
 
                     transferStateStore.markServerStarted(
                         localIpAddress = networkAddressResolver.resolveLocalIpAddress(),
-                        certificateFingerprint = localIdentity.fingerprint,
+                        deviceFingerprint = localDeviceFingerprint,
                     )
                     transferReceiver.startSessionExpiration()
-                    peerDiscovery.startDiscovery()
+                    peerDiscovery.startDiscovery(
+                        listenPort = listenPort,
+                        isVpnBypassEnabled = appSettings.isVpnBypassEnabled,
+                    )
                     isStartupCompleted = true
 
                 }
@@ -365,14 +343,14 @@ class NetworkEngine(
         peerDiscovery.stopDiscovery()
         transferSender.cancelAllOutgoingTransfers()
         transferReceiver.stopReceiving()
-        httpsServer
+        httpServer
             ?.stop()
             ?.onErr { transferError ->
 
                 transferStateStore.reportTransferError(transferError = transferError)
 
             }
-        httpsServer = null
+        httpServer = null
         httpTransport
             .closePeerConnections()
             .onErr { transferError ->

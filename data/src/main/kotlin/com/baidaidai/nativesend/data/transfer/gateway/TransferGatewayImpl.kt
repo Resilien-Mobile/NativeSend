@@ -1,35 +1,22 @@
 package com.baidaidai.nativesend.data.transfer.gateway
 
-import android.content.Context
-import com.baidaidai.nativesend.core.di.ApplicationScope
 import com.baidaidai.nativesend.data.transfer.network.NetworkEngine
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
-import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CoroutineScope
 
 /**
  * 将应用层传输契约映射到网络引擎门面，统一暴露状态、接收事件和领域结果。
  *
- * @param context 供网络引擎访问系统网络、身份存储和共享内容的应用级 Context。
- * @param applicationScope 承载网络引擎及其设备发现、过期会话回收和远端取消清理的进程级作用域。
+ * @property networkEngine 全应用共享的网络引擎，管理设备发现、传输会话和接收监听。
  */
 @Singleton
 class TransferGatewayImpl @Inject constructor(
-    @ApplicationContext context: Context,
-    @ApplicationScope applicationScope: CoroutineScope,
+    private val networkEngine: NetworkEngine,
 ) : TransferGateway {
-
-    // 唯一网络引擎实例
-    private val networkEngine =
-        NetworkEngine(
-            context = context,
-            applicationScope = applicationScope,
-        )
 
     // 实时状态与独立事件流
 
@@ -60,7 +47,7 @@ class TransferGatewayImpl @Inject constructor(
      * 按当前设置启动本机接收监听和局域网设备发现，启动失败通过 Result 返回。
      *
      * @param settings 本次启动使用的设备名称、监听端口和接收保存策略；已运行的监听器不会重复创建。
-     * @return HTTPS 监听启动结果；证书、端口或网络服务启动失败返回传输领域错误，并清理本次启动资源。
+     * @return HTTP 监听启动结果；设备标识、端口或网络服务启动失败返回传输领域错误，并清理本次启动资源。
      */
     override suspend fun start(
         settings: AppSettings
@@ -72,7 +59,7 @@ class TransferGatewayImpl @Inject constructor(
     /**
      * 将最新设置同步到引擎，使接收策略、设备名称和监听端口按需更新。
      *
-     * @param settings 最新持久化偏好；接收策略立即同步，监听端口变化会重启服务，设备名称变化会刷新发现公告。
+     * @param settings 最新持久化偏好；接收策略立即同步，端口变化时调用方负责重启监听器，设备名称变化会刷新发现公告。
      */
     override fun syncSettings(
         settings: AppSettings
@@ -88,7 +75,7 @@ class TransferGatewayImpl @Inject constructor(
     /**
      * 按用户提供的设备地址完成协议注册，将地址或连接失败作为传输领域错误返回。
      *
-     * @param address 用户输入并移除首尾空白的设备 IP、主机名或 HTTP/HTTPS 地址，可包含监听端口。
+     * @param address 用户输入并移除首尾空白的设备 IP、主机名或 HTTP 地址，可包含监听端口。
      * @return 注册并更新设备发现列表的结果；地址无效或身份交换失败返回传输领域错误。
      */
     override suspend fun registerPeer(
@@ -100,19 +87,22 @@ class TransferGatewayImpl @Inject constructor(
     /**
      * 将目标设备、共享内容和可选 PIN 交给发送流程，直接返回该批次的领域结果。
      *
-     * @param peer 本次接收设备，包含连接端点及预期证书指纹；缺少 HTTPS 指纹时由发送器先确认身份。
+     * @param peer 本次接收设备，使用目标公告的 HTTP 监听端点。
      * @param files 按顺序协商及上传的完整共享项清单，至少有一项且每项字节长度非负。
      * @param pin 对端要求的可选接收 PIN，仅用于本批次的接收协商。
+     * @param onSessionStarted 在 IO 线程登记等待记录后回调本地批次标识，供调用方汇总进度和取消。
      * @return 对端无需上传或全部文件成功时为 Ok；参数无效、拒绝、取消或上传失败时为传输领域错误。
      */
     override suspend fun send(
         peer: Peer,
         files: List<SharedFile>,
         pin: String?,
+        onSessionStarted: (String) -> Unit,
     ) = networkEngine.sendFiles(
         targetPeer = peer,
         sharedFiles = files,
         receiverPin = pin,
+        onSessionStarted = onSessionStarted,
     )
 
     /**
@@ -130,9 +120,9 @@ class TransferGatewayImpl @Inject constructor(
     )
 
     /**
-     * 取消指定文件所属的传输会话，并请求清理对端和本地传输资源。
+     * 取消指定的传输会话，并请求清理对端和本地传输资源。
      *
-     * @param transferId 本机单文件传输记录标识；发送器和接收器分别尝试定位所属批次，匹配后取消整批活动传输。
+     * @param transferId 本机会话或单文件记录标识，匹配后取消整批活动传输。
      */
     override fun abortTransfer(
         transferId: String

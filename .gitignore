@@ -13,3 +13,7 @@ local.properties
 
 /screenshots
 /scripts
+
+# 本机 Release 签名及口令
+NativeSend.jks
+key.txt

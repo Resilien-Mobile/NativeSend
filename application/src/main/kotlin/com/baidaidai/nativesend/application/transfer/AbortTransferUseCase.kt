@@ -4,18 +4,22 @@ import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import javax.inject.Inject
 
 /**
- * 按传输记录标识取消对应会话，并关闭仍在运行的上传或接收。
+ * 按本机会话或传输记录标识取消整批上传或接收。
  *
- * @property transferGateway 根据单文件记录查找所属会话并请求取消的传输适配接口。
+ * @property transferGateway 定位活动会话并请求取消的传输适配接口。
  */
 class AbortTransferUseCase @Inject constructor(
     private val transferGateway: TransferGateway,
 ) {
 
     /**
-     * 按传输记录标识取消对应会话，并关闭仍在运行的上传或接收。
+     * 请求中止整批仍在进行的收发。已经完成的文件保留，过期操作忽略。
      *
-     * @param transferId 要取消的本机单文件记录标识；取消会作用于该记录所属的整个收发会话。
+     * ```kotlin
+     * abortTransferUseCase(transferId = transferRecord.id)
+     * ```
+     *
+     * @param transferId [SendFilesUseCase] 回调的本机会话标识，或活动列表中的单文件记录标识。
      */
     operator fun invoke(
         transferId: String

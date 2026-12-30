@@ -8,19 +8,18 @@ import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.github.michaelbull.result.Err
-import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.andThen
 import com.github.michaelbull.result.getOrElse
-import com.github.michaelbull.result.onErr
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.security.MessageDigest
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * 校验已授权上传的字节正文，将内容流式写入并提交到 Android 接收目标。
+ * 文件和短文本均由 Ktor 请求入口切到 I/O 调度器，提交和完成事件之间不再切换调度器。
  *
  * @param receiveStorage 为已授权文件创建可提交、可回滚的 Android 存储目标。
  * @param transferStateStore 更新实际写入进度并读取原记录创建时间，不在此处发布接收完成事件。
@@ -68,11 +67,13 @@ internal class LocalSendIncomingFileWriter(
      *
      * @param receivingSession 已获批准的会话，提供取消检查、文件摘要和逐文件记录前缀。
      * @param sharedFile 含完整 UTF-8 文字的单个 text 文件；正文最多 16 KiB，编码长度必须等于声明大小。
+     * @param transferRecordId 接收方为这份文字建立的唯一记录标识。
      * @return 文字已经写入并提交后为 Ok 完成记录；缺少正文、长度无效、摘要或保存失败为 Err。
      */
     suspend fun saveInlineCharacters(
         receivingSession: IncomingTransferSession,
         sharedFile: SharedFile,
+        transferRecordId: String,
     ): Result<TransferRecord, TransferError> =
         catchingResult(mapError = ::createReceivingError) {
 
@@ -92,7 +93,7 @@ internal class LocalSendIncomingFileWriter(
                 receivingSession = receivingSession,
                 sharedFile = sharedFile,
                 inputStream = ByteArrayInputStream(characterBytes),
-                transferRecordId = "${receivingSession.sessionId}:${sharedFile.id}",
+                transferRecordId = transferRecordId,
                 shouldCheckEndOfStream = true,
             )
 
@@ -114,15 +115,14 @@ internal class LocalSendIncomingFileWriter(
         incomingFileContent: IncomingFileContent,
     ): Result<TransferRecord, TransferError> {
 
-        var receivedFileDestination: ReceivedFileDestination? = null
         val receivingSession = incomingFileContent.receivingSession
         val contentInputStream = incomingFileContent.inputStream
+        receivingSession.activeInputStreams.add(contentInputStream)
         return try {
 
-            withContext(context = Dispatchers.IO) {
+            catchingResult(mapError = ::createReceivingError) {
 
                 checkReceivingSessionActive(receivingSession = receivingSession)
-                receivingSession.activeInputStreams.add(contentInputStream)
                 val fileDestination = receiveStorage
                     .createReceivedFileDestination(
                         fileName = incomingFileContent.sharedFile.name,
@@ -132,42 +132,36 @@ internal class LocalSendIncomingFileWriter(
                     )
                     .getOrElse { transferError ->
 
-                        return@withContext Err(error = transferError)
+                        return Err(error = transferError)
 
                     }
-                receivedFileDestination = fileDestination
-                checkReceivingSessionActive(receivingSession = receivingSession)
-                transferStateStore.markFileTransferring(transferRecordId = incomingFileContent.transferRecordId)
-                val actualChecksum = copyIncomingFileBytes(
-                    incomingFileContent = incomingFileContent,
-                    receivedFileDestination = fileDestination,
-                )
-                checkReceivingSessionActive(receivingSession = receivingSession)
-                validateReceivedChecksum(
-                    incomingFileContent = incomingFileContent,
-                    actualChecksum = actualChecksum,
-                )
-                fileDestination.commitReceivedFile()
-                Ok(
-                    value = createCompletedTransferRecord(
+
+                // use 保证取消、输出流打开失败和校验失败均回滚，清理异常保留在原始原因中。
+                fileDestination.use { destination ->
+
+                    checkReceivingSessionActive(receivingSession = receivingSession)
+                    transferStateStore.markFileTransferring(transferRecordId = incomingFileContent.transferRecordId)
+                    val actualChecksum = copyIncomingFileBytes(
                         incomingFileContent = incomingFileContent,
-                        receivedFileDestination = fileDestination,
-                    ),
-                )
+                        receivedFileDestination = destination,
+                    )
+                    validateReceivedChecksum(
+                        incomingFileContent = incomingFileContent,
+                        actualChecksum = actualChecksum,
+                    )
+
+                    // 先准备完成记录，再提交文件，避免提交后构造记录失败。
+                    val completedRecord = createCompletedTransferRecord(
+                        incomingFileContent = incomingFileContent,
+                        receivedFileDestination = destination,
+                    )
+                    checkReceivingSessionActive(receivingSession = receivingSession)
+                    destination.commit()
+                    completedRecord
+
+                }
 
             }
-
-        } catch (error: Throwable) {
-
-            receivedFileDestination?.let { fileDestination ->
-
-                cleanupFailedReceivedFile(
-                    receivedFileDestination = fileDestination,
-                    originalError = error,
-                )
-
-            }
-            Err(error = createReceivingError(error = error))
 
         } finally {
 
@@ -217,10 +211,10 @@ internal class LocalSendIncomingFileWriter(
      * 按 64 KiB 复制正文、刷新会话活动时间与限流进度，并返回实际 SHA-256。
      *
      * @param incomingFileContent 提供协商大小、实际正文流、取消状态及记录 ID；每次写入刷新会话活动时间，并限流更新进度。
-     * @param receivedFileDestination 已打开的输出目标，本方法以 use 关闭输出流；失败后的目标删除由调用方负责。
+     * @param receivedFileDestination 本次接收的独占目标，本方法打开并以 use 关闭输出流；失败后的目标删除由调用方负责。
      * @return 实际写入正文的 SHA-256 小写十六进制字符串；短读、超长分块正文或取消由外层转换为 Err。
      */
-    private fun copyIncomingFileBytes(
+    private suspend fun copyIncomingFileBytes(
         incomingFileContent: IncomingFileContent,
         receivedFileDestination: ReceivedFileDestination,
     ): String {
@@ -229,58 +223,60 @@ internal class LocalSendIncomingFileWriter(
         val declaredFileSize = incomingFileContent.sharedFile.size
         val contentInputStream = incomingFileContent.inputStream
         val messageDigest = MessageDigest.getInstance("SHA-256")
-        val readBuffer = ByteArray(size = 65_536)
+        val readBuffer = ByteArray(size = LOCAL_SEND_FILE_BUFFER_BYTES)
         var receivedBytes = 0L
         var lastProgressUpdateTimeMillis = 0L
-        receivedFileDestination.outputStream.use { fileOutputStream ->
+        receivedFileDestination
+            .openOutputStream()
+            .use { fileOutputStream ->
 
-            while (receivedBytes < declaredFileSize) {
+                while (receivedBytes < declaredFileSize) {
 
-                checkReceivingSessionActive(receivingSession = receivingSession)
-                val readBytes = contentInputStream.read(
-                    readBuffer,
-                    0,
-                    minOf(
-                        readBuffer.size.toLong(),
-                        declaredFileSize - receivedBytes,
+                    checkReceivingSessionActive(receivingSession = receivingSession)
+                    val readBytes = contentInputStream.read(
+                        readBuffer,
+                        0,
+                        minOf(
+                            readBuffer.size.toLong(),
+                            declaredFileSize - receivedBytes,
+                        )
+                            .toInt(),
                     )
-                        .toInt(),
-                )
-                if (readBytes < 0) throw IncomingBodyFormatException(message = "文件内容不完整")
-                if (readBytes == 0) continue
-                fileOutputStream.write(
-                    readBuffer,
-                    0,
-                    readBytes,
-                )
-                messageDigest.update(
-                    readBuffer,
-                    0,
-                    readBytes,
-                )
-                receivedBytes += readBytes
-                receivingSession.lastActivityTimeMillis = System.currentTimeMillis()
-                if (receivingSession.lastActivityTimeMillis - lastProgressUpdateTimeMillis > 100 ||
-                    receivedBytes == declaredFileSize
-                ) {
-
-                    transferStateStore.updateTransferredBytes(
-                        transferRecordId = incomingFileContent.transferRecordId,
-                        transferredBytes = receivedBytes,
+                    if (readBytes < 0) throw IncomingBodyFormatException(message = "文件内容不完整")
+                    if (readBytes == 0) continue
+                    fileOutputStream.write(
+                        readBuffer,
+                        0,
+                        readBytes,
                     )
-                    lastProgressUpdateTimeMillis = receivingSession.lastActivityTimeMillis
+                    messageDigest.update(
+                        readBuffer,
+                        0,
+                        readBytes,
+                    )
+                    receivedBytes += readBytes
+                    receivingSession.lastActivityTimeMillis = System.currentTimeMillis()
+                    if (receivingSession.lastActivityTimeMillis - lastProgressUpdateTimeMillis > LOCAL_SEND_PROGRESS_INTERVAL_MILLIS ||
+                        receivedBytes == declaredFileSize
+                    ) {
+
+                        transferStateStore.updateTransferredBytes(
+                            transferRecordId = incomingFileContent.transferRecordId,
+                            transferredBytes = receivedBytes,
+                        )
+                        lastProgressUpdateTimeMillis = receivingSession.lastActivityTimeMillis
+
+                    }
 
                 }
+                if (incomingFileContent.shouldCheckEndOfStream && contentInputStream.read() != -1) {
+
+                    throw IncomingBodyFormatException(message = "文件大小与声明不符")
+
+                }
+                fileOutputStream.flush()
 
             }
-            if (incomingFileContent.shouldCheckEndOfStream && contentInputStream.read() != -1) {
-
-                throw IncomingBodyFormatException(message = "文件大小与声明不符")
-
-            }
-            fileOutputStream.flush()
-
-        }
         return messageDigest
             .digest()
             .joinToString(separator = "") { byteValue ->
@@ -317,20 +313,22 @@ internal class LocalSendIncomingFileWriter(
      *
      * @param receivingSession 当前接收批次；读取其取消标记，取消时中止当前写入步骤，交给接收入口回滚并返回 Err。
      */
-    private fun checkReceivingSessionActive(
+    private suspend fun checkReceivingSessionActive(
         receivingSession: IncomingTransferSession
     ) {
 
+        currentCoroutineContext()
+            .ensureActive()
         if (receivingSession.isCancelled.get()) throw IOException("传输已取消")
 
     }
 
-    // 完成记录构造与失败回滚
+    // 完成记录与失败映射
     /**
-     * 为已经提交的文件构造完成记录，保留创建时间及来源平台，供后续通知使用。
+     * 为通过校验的文件预先构造完成记录，保留创建时间及来源平台，供后续通知使用。
      *
      * @param incomingFileContent 提供文件名、声明大小、发送设备和原记录 ID，原记录创建时间会被保留。
-     * @param receivedFileDestination 已成功提交的文件目标，提供可分享的实际文件 URI。
+     * @param receivedFileDestination 待提交的文件目标，提供提交后可分享的实际文件 URI。
      * @return 保留来源平台、状态 Completed 且已传字节等于总大小的接收记录；仅构造对象，不发布通知事件。
      */
     private fun createCompletedTransferRecord(
@@ -350,48 +348,6 @@ internal class LocalSendIncomingFileWriter(
         uri = receivedFileDestination.destinationUri.toString(),
         mimeType = incomingFileContent.sharedFile.mimeType,
     )
-
-    /**
-     * 分别尝试关闭输出和删除目标，任一清理失败都附加到最初失败而不覆盖它。
-     *
-     * @param receivedFileDestination 失败时已分配的目标，分别尝试关闭输出流和删除不完整文件。
-     * @param originalError 最初写入或提交失败原因，每个不同的清理异常作为 suppressed 附加，避免覆盖原错误。
-     */
-    private fun cleanupFailedReceivedFile(
-        receivedFileDestination: ReceivedFileDestination,
-        originalError: Throwable,
-    ) {
-
-        catchingResult(mapError = { cleanupError ->
-
-            cleanupError
-
-        }) {
-
-            receivedFileDestination.outputStream.close()
-
-        }
-            .onErr { cleanupError ->
-
-                if (cleanupError !== originalError) originalError.addSuppressed(cleanupError)
-
-            }
-        catchingResult(mapError = { cleanupError ->
-
-            cleanupError
-
-        }) {
-
-            receivedFileDestination.deleteIncompleteFile()
-
-        }
-            .onErr { cleanupError ->
-
-                if (cleanupError !== originalError) originalError.addSuppressed(cleanupError)
-
-            }
-
-    }
 
     /**
      * 将接收边界捕获的原始原因包装为领域失败，保留根因供错误弹窗与协议响应映射。

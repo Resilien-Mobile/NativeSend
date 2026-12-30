@@ -5,26 +5,28 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 
 // 本地网络权限定义
 const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 
-// 单项运行时权限查询
 /**
- * 查询本地网络运行时权限；未引入该权限的系统版本可直接访问局域网。
+ * 将启动时和中控手动授权时的系统异常映射到同一运行时错误。
  *
- * @param hostActivity 用于查询应用当前局域网授权的宿主 Activity；查询不触发系统授权请求。
- * @return 当前具备局域网授权时为 true；尚无该运行时权限的系统版本直接返回 true。
+ * `catchingResult(mapError = ::createNetworkPermissionError) { requestNetworkPermission() }`
+ *
+ * @param cause 启动授权弹窗或打开系统设置时发生的原始异常。
+ * @return 可交由中控错误流展示的授权错误。
  */
-fun hasLocalNetworkPermission(
-    hostActivity: Activity
-): Boolean =
-    Build.VERSION.SDK_INT < 37 ||
-        ContextCompat.checkSelfPermission(
-            hostActivity,
-            LOCAL_NETWORK_PERMISSION,
-        ) == PackageManager.PERMISSION_GRANTED
+fun createNetworkPermissionError(
+    cause: Throwable,
+): RuntimeError = RuntimeError(
+    title = "本地网络授权失败",
+    message = cause.localizedMessage ?: "无法申请本地网络权限，请在系统设置中检查权限",
+    cause = cause,
+)
 
+// 单项运行时权限查询
 /**
  * 查询系统通知运行时权限，Android 13 以下无需单独申请。
  *
@@ -32,7 +34,7 @@ fun hasLocalNetworkPermission(
  * @return POST_NOTIFICATIONS 已授权时为 true；Android 13 以下直接返回 true，频道开关需另行检查。
  */
 fun hasReceiveNotificationPermission(
-    hostActivity: Activity
+    hostActivity: Activity,
 ): Boolean =
     Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(
@@ -45,13 +47,15 @@ fun hasReceiveNotificationPermission(
  * 列出启动前台接收时尚未取得的网络与通知权限，供根布局一次性发起系统申请。
  *
  * @param hostActivity 用于检查启动前台接收拟申请的网络与通知授权的宿主 Activity。
+ * @param hasLocalNetworkPermission 由运行时查询的当前网络授权。
  * @return 尚缺少的运行时权限名称列表；空列表表示无需再次申请。
  */
 fun listMissingForegroundServicePermissions(
-    hostActivity: Activity
+    hostActivity: Activity,
+    hasLocalNetworkPermission: Boolean,
 ): List<String> = buildList {
 
-    if (!hasLocalNetworkPermission(hostActivity = hostActivity)) add(LOCAL_NETWORK_PERMISSION)
+    if (!hasLocalNetworkPermission) add(LOCAL_NETWORK_PERMISSION)
     if (!hasReceiveNotificationPermission(hostActivity = hostActivity)) add(Manifest.permission.POST_NOTIFICATIONS)
 
 }

@@ -8,6 +8,13 @@ enum class TransferStatus {
     Completed,
     Rejected,
     Cancelled,
-    Failed,
+    Failed;
+
+    /**
+     * 等待审批或正在传输的记录仍可取消，也会阻止监听端口变更。
+     *
+     * @return 记录尚未进入完成、拒绝、取消或失败状态时为 true。
+     */
+    fun isTransferActive(): Boolean = this == Waiting || this == Transferring
 
 }

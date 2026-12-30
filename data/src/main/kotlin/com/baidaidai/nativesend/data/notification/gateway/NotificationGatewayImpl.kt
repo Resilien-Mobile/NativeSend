@@ -13,7 +13,7 @@ import androidx.core.app.NotificationCompat
 import com.baidaidai.nativesend.core.result.catchingResult
 import com.baidaidai.nativesend.domain.notification.error.NotificationError
 import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
-import com.baidaidai.nativesend.domain.notification.gateway.RECEIVE_NOTIFICATION_CHANNEL_ID
+import com.baidaidai.nativesend.core.notification.RECEIVE_NOTIFICATION_CHANNEL_ID
 import com.baidaidai.nativesend.domain.transfer.model.Direction
 import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord

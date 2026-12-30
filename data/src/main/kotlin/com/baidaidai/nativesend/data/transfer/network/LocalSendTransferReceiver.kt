@@ -1,6 +1,7 @@
 package com.baidaidai.nativesend.data.transfer.network
 
 import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.Direction
@@ -8,6 +9,7 @@ import com.baidaidai.nativesend.domain.transfer.model.IncomingRequest
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
+import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.fold
 import com.github.michaelbull.result.onErr
 import java.util.UUID
@@ -35,7 +37,6 @@ private val incomingChecksumPattern = Regex(pattern = "[0-9a-f]{64}")
  * @param transferStateStore 发布审批请求、逐文件记录、已收到文件和独立错误事件。
  * @param incomingFileWriter 在授权成功后流式保存正文并验证长度和校验值。
  * @param loadAppSettings 每次审批或接收策略检查时读取最新设置，支持运行中开关自动保存和接收。
- * @param loadLocalCertificateFingerprint 读取本机指纹，记住发送端信息时用于排除自身设备。
  */
 internal class LocalSendTransferReceiver(
     private val applicationScope: CoroutineScope,
@@ -43,10 +44,9 @@ internal class LocalSendTransferReceiver(
     private val transferStateStore: LocalSendTransferStateStore,
     private val incomingFileWriter: LocalSendIncomingFileWriter,
     private val loadAppSettings: () -> AppSettings,
-    private val loadLocalCertificateFingerprint: () -> String,
 ) {
 
-    // 会话注册、审批与单文件占用
+    // 会话锁串行化审批、批次登记与单文件占用，流读写和关闭均不持锁。
     private val receivingSessionLock = Any()
     private val receivingSessions = ConcurrentHashMap<String, IncomingTransferSession>()
     private var isAcceptingIncomingTransfers = true
@@ -74,20 +74,30 @@ internal class LocalSendTransferReceiver(
             )
 
         }
-        val receivingSession = decodeIncomingTransferSession(httpRequest = httpRequest)
+        // info.protocol 描述发送方自己的监听方式。当前请求已通过本机的 HTTP 端口到达。
+        val requestMetadata = protocolCodec.readRequestJson(httpRequest = httpRequest)
+        val sendingDeviceInfo = requestMetadata.getJSONObject("info")
+        val receivingSession = decodeIncomingTransferSession(
+            sendingPeer = protocolCodec.decodePeerInfo(
+                deviceInfo = sendingDeviceInfo,
+                remoteIpAddress = httpRequest.remoteIpAddress,
+            ),
+            rawFileMetadata = requestMetadata.getJSONObject("files"),
+        )
         publishReceivingSessionOrReject(receivingSession = receivingSession)
             ?.let { rejectionResponse ->
 
                 return rejectionResponse
 
             }
-        transferStateStore.rememberDiscoveredPeer(
-            discoveredPeer = receivingSession.sendingPeer,
-            localCertificateFingerprint = loadLocalCertificateFingerprint(),
-        )
+        // 只将允许 HTTP 回传的设备加入附近设备列表，不影响本次接收审批。
+        if (protocolCodec.supportsHttp(deviceInfo = sendingDeviceInfo)) {
+
+            transferStateStore.rememberDiscoveredPeer(discoveredPeer = receivingSession.sendingPeer)
+
+        }
         val isAccepted = awaitIncomingTransferApproval(receivingSession = receivingSession)
-        if (!isAccepted || receivingSession.isCancelled.get() || !loadAppSettings()
-                .isReceiveEnabled) {
+        if (!isAccepted || !registerApprovedTransferRecords(receivingSession = receivingSession)) {
 
             cancelReceivingSession(receivingSession = receivingSession)
             return protocolCodec.createErrorResponse(
@@ -96,7 +106,6 @@ internal class LocalSendTransferReceiver(
             )
 
         }
-        createIncomingTransferRecords(receivingSession = receivingSession)
         saveApprovedInlineCharacters(receivingSession = receivingSession)
             ?.let { inlineCharactersResponse ->
 
@@ -165,39 +174,23 @@ internal class LocalSendTransferReceiver(
             )
 
         }
-        val incomingFileUpload = IncomingFileUpload(
+        return saveClaimedFile(
             receivingSession = receivingSession,
-            sharedFile = sharedFile,
-            httpRequest = httpRequest,
-            transferRecordId = "${receivingSession.sessionId}:$sharedFileId",
-        )
-        return try {
+            sharedFileId = sharedFileId,
+            createSuccessResponse = {
 
-            incomingFileWriter
-                .receiveAndSaveFile(incomingFileUpload = incomingFileUpload)
-                .fold(
-                    success = { completedTransferRecord ->
+                protocolCodec.createJsonResponse(statusCode = 200)
 
-                        transferStateStore.publishReceivedFile(completedTransferRecord = completedTransferRecord)
-                        protocolCodec.createJsonResponse(statusCode = 200)
+            },
+        ) { transferRecordId ->
 
-                    },
-                    failure = { transferError ->
-
-                        createFailedReceivedContentResponse(
-                            receivingSession = receivingSession,
-                            transferRecordId = incomingFileUpload.transferRecordId,
-                            transferError = transferError,
-                        )
-
-                    },
-                )
-
-        } finally {
-
-            finishIncomingFileUpload(
-                receivingSession = receivingSession,
-                sharedFileId = sharedFileId,
+            incomingFileWriter.receiveAndSaveFile(
+                incomingFileUpload = IncomingFileUpload(
+                    receivingSession = receivingSession,
+                    sharedFile = sharedFile,
+                    httpRequest = httpRequest,
+                    transferRecordId = transferRecordId,
+                ),
             )
 
         }
@@ -238,9 +231,9 @@ internal class LocalSendTransferReceiver(
     }
 
     /**
-     * 将界面审批结果交给指定待确认会话，并清除该请求的弹窗数据。
+     * 提交一次性审批决定。拒绝时立即移除请求，接受时与等待记录一起交接。
      *
-     * @param requestId 待审批接收会话 ID；仅第一次完成审批有效，成功后同步清除对应弹窗请求。
+     * @param requestId 待审批接收会话 ID；仅第一次完成审批有效。
      * @param isAccepted true 允许后续文件上传，false 拒绝整个批次；已完成的审批不会被覆写。
      */
     fun respondToIncomingTransfer(
@@ -248,9 +241,8 @@ internal class LocalSendTransferReceiver(
         isAccepted: Boolean,
     ) {
 
-        if (receivingSessions[requestId]
-                ?.approvalDecision
-                ?.complete(value = isAccepted) == true) {
+        val pendingSession = receivingSessions[requestId] ?: return
+        if (pendingSession.approvalDecision.complete(value = isAccepted) && !isAccepted) {
 
             transferStateStore.clearIncomingTransferRequest(requestId = requestId)
 
@@ -259,9 +251,9 @@ internal class LocalSendTransferReceiver(
     }
 
     /**
-     * 根据本机单文件记录标识定位接收批次，并撤销该批次所有活动文件。
+     * 根据本机会话或单文件记录标识定位接收批次，并撤销该批次所有活动文件。
      *
-     * @param transferRecordId 记录的“会话 ID:文件 ID”，用前缀定位批次并取消整批接收；不存在时忽略。
+     * @param transferRecordId 本机会话 ID 或“会话 ID:文件 ID”记录标识，无法定位会话时忽略。
      */
     fun cancelIncomingTransfer(
         transferRecordId: String
@@ -381,19 +373,15 @@ internal class LocalSendTransferReceiver(
     /**
      * 从有限 JSON 清单创建独立接收会话，源地址使用真实 HTTP 连接来源。
      *
-     * @param httpRequest 协商请求，正文须含 info 和 files；发送端地址采用连接来源，不信任正文中的 IP。
+     * @param sendingPeer 地址取自实际 HTTP 连接的发送设备。
+     * @param rawFileMetadata 协商请求中以文件标识为键的 files 对象。
      * @return 新的未登记接收会话，包含校验后的文件清单、可选摘要和每项独立的随机上传令牌。
      */
     private fun decodeIncomingTransferSession(
-        httpRequest: LocalSendHttpRequest
+        sendingPeer: Peer,
+        rawFileMetadata: JSONObject,
     ): IncomingTransferSession {
 
-        val requestMetadata = protocolCodec.readRequestJson(httpRequest = httpRequest)
-        val sendingPeer = protocolCodec.decodePeerInfo(
-            deviceInfo = requestMetadata.getJSONObject("info"),
-            remoteIpAddress = httpRequest.remoteIpAddress,
-        )
-        val rawFileMetadata = requestMetadata.getJSONObject("files")
         val sharedFiles = decodeIncomingSharedFiles(rawFileMetadata = rawFileMetadata)
         return IncomingTransferSession(
             sessionId = UUID
@@ -537,7 +525,10 @@ internal class LocalSendTransferReceiver(
             val fileMetadata = rawFileMetadata.getJSONObject(sharedFileId)
             if (fileMetadata.has("sha256") && !fileMetadata.isNull("sha256")) {
 
-                val expectedChecksum = normalizedFingerprint(value = fileMetadata.getString("sha256"))
+                val expectedChecksum = fileMetadata
+                    .getString("sha256")
+                    .replace(oldValue = ":", newValue = "")
+                    .lowercase()
                 require(incomingChecksumPattern.matches(input = expectedChecksum)) {
 
                     "校验值无效"
@@ -602,7 +593,7 @@ internal class LocalSendTransferReceiver(
         }
 
     /**
-     * 等待一次审批；拒绝、超时或请求断开都会在 finally 中撤销未接受的会话。
+     * 等待一次审批，拒绝、超时或请求断开都会在 finally 中撤销未接受的会话。
      *
      * @param receivingSession 已登记的待审批批次；读取其一次性审批结果，结束时清除请求，未接受时撤销批次。
      * @return 在审批时限内明确接受时为 true；拒绝或超时为 false，请求协程结束仍会清理未接受会话。
@@ -623,7 +614,7 @@ internal class LocalSendTransferReceiver(
 
         } finally {
 
-            transferStateStore.clearIncomingTransferRequest(requestId = receivingSession.sessionId)
+            // 失败或取消统一由会话撤销清理，成功时请求保留到登记文件的同一次状态更新。
             if (!isAccepted) cancelReceivingSession(receivingSession = receivingSession)
 
         }
@@ -632,30 +623,28 @@ internal class LocalSendTransferReceiver(
 
     // 获批记录与凭据响应
     /**
-     * 为获批清单中的每个文件建立等待记录并保留来源平台，字节写入由写入器更新。
+     * 与撤销共享会话锁，防止审批刚完成就撤销时又新增无法结束的等待记录。
      *
-     * @param receivingSession 已获批准的批次，为其中所有文件创建 Receive/Waiting 记录，ID 使用会话 ID 与文件 ID。
+     * @param receivingSession 刚通过审批的接收批次，登记该批次的全部文件。
+     * @return 会话仍允许接收且已发布记录时为 true，暂停接收或已撤销为 false。
      */
-    private fun createIncomingTransferRecords(
-        receivingSession: IncomingTransferSession
-    ) {
+    private fun registerApprovedTransferRecords(
+        receivingSession: IncomingTransferSession,
+    ): Boolean = synchronized(receivingSessionLock) {
 
-        receivingSession.sharedFiles.values.forEach { sharedFile ->
+        val appSettings = loadAppSettings()
+        if (!isAcceptingIncomingTransfers || receivingSession.isCancelled.get() || !appSettings.isReceiveEnabled) {
 
-            transferStateStore.addTransferRecord(
-                transferRecord = TransferRecord(
-                    id = "${receivingSession.sessionId}:${sharedFile.id}",
-                    fileName = sharedFile.name,
-                    peerName = receivingSession.sendingPeer.alias,
-                    peerDevicePlatform = receivingSession.sendingPeer.devicePlatform,
-                    peerDeviceType = receivingSession.sendingPeer.deviceType,
-                    direction = Direction.Receive,
-                    totalBytes = sharedFile.size,
-                    mimeType = sharedFile.mimeType,
-                ),
-            )
+            return@synchronized false
 
         }
+        transferStateStore.addWaitingTransferRecords(
+            sessionId = receivingSession.sessionId,
+            peer = receivingSession.sendingPeer,
+            direction = Direction.Receive,
+            sharedFiles = receivingSession.sharedFiles.values,
+        )
+        true
 
     }
 
@@ -688,39 +677,80 @@ internal class LocalSendTransferReceiver(
             )
 
         }
+        return saveClaimedFile(
+            receivingSession = receivingSession,
+            sharedFileId = sharedFile.id,
+            createSuccessResponse = {
+
+                LocalSendHttpResponse(
+                    statusCode = 204,
+                    body = "",
+                )
+
+            },
+        ) { transferRecordId ->
+
+            incomingFileWriter.saveInlineCharacters(
+                receivingSession = receivingSession,
+                sharedFile = sharedFile,
+                transferRecordId = transferRecordId,
+            )
+
+        }
+
+    }
+
+    /**
+     * 统一文件上传和内联文字的提交、完成通知及占用释放。调用方必须已独占该文件。
+     *
+     * @param receivingSession 已通过审批的接收批次。
+     * @param sharedFileId 已占用文件的清单标识。
+     * @param createSuccessResponse 仅在提交和发布事件后构造对应的 200 或 204 响应。
+     * @param saveContent 以本地记录 ID 将文件内容写入接收目标并返回结果。
+     * @return 提交成功的协议响应或按失败原因生成的错误响应。请求协程取消时释放占用并继续传播。
+     */
+    private suspend fun saveClaimedFile(
+        receivingSession: IncomingTransferSession,
+        sharedFileId: String,
+        createSuccessResponse: () -> LocalSendHttpResponse,
+        saveContent: suspend (String) -> Result<TransferRecord, TransferError>,
+    ): LocalSendHttpResponse {
+
+        val transferRecordId = "${receivingSession.sessionId}:$sharedFileId"
+        var hasFinishedSaving = false
         return try {
 
-            incomingFileWriter
-                .saveInlineCharacters(
-                    receivingSession = receivingSession,
-                    sharedFile = sharedFile,
-                )
-                .fold(
-                    success = { completedTransferRecord ->
+            val saveResult = saveContent(transferRecordId)
+            hasFinishedSaving = true
+            saveResult.fold(
+                success = { completedTransferRecord ->
 
-                        transferStateStore.publishReceivedFile(completedTransferRecord = completedTransferRecord)
-                        LocalSendHttpResponse(
-                            statusCode = 204,
-                            body = "",
-                        )
+                    transferStateStore.publishReceivedFile(completedTransferRecord = completedTransferRecord)
+                    createSuccessResponse()
 
-                    },
-                    failure = { transferError ->
+                },
+                failure = { transferError ->
 
-                        createFailedReceivedContentResponse(
-                            receivingSession = receivingSession,
-                            transferRecordId = "${receivingSession.sessionId}:${sharedFile.id}",
-                            transferError = transferError,
-                        )
+                    createFailedReceivedContentResponse(
+                        receivingSession = receivingSession,
+                        transferRecordId = transferRecordId,
+                        transferError = transferError,
+                    )
 
-                    },
-                )
+                },
+            )
 
         } finally {
 
+            if (!hasFinishedSaving) {
+
+                // 协程取消不会产生领域失败，必须显式结束这条记录，不能留在传输中。
+                transferStateStore.finishInterruptedReceive(transferRecordId = transferRecordId)
+
+            }
             finishIncomingFileUpload(
                 receivingSession = receivingSession,
-                sharedFileId = sharedFile.id,
+                sharedFileId = sharedFileId,
             )
 
         }
@@ -852,10 +882,9 @@ internal class LocalSendTransferReceiver(
     ): LocalSendHttpResponse {
 
         val isCancelled = receivingSession.isCancelled.get()
-        transferStateStore.markReceivedFileFailed(
+        transferStateStore.finishInterruptedReceive(
             transferRecordId = transferRecordId,
-            isCancelled = isCancelled,
-            failureMessage = transferError.message,
+            failure = if (isCancelled) null else transferError,
         )
         if (!isCancelled) transferStateStore.reportTransferError(transferError = transferError)
         val statusCode = when {
@@ -900,7 +929,7 @@ internal class LocalSendTransferReceiver(
 
         synchronized(receivingSessionLock) {
 
-            receivingSession.isCancelled.set(true)
+            if (receivingSession.isCancelled.getAndSet(true)) return
             receivingSession.approvalDecision.complete(value = false)
             receivingSessions.remove(
                 receivingSession.sessionId,
@@ -908,8 +937,14 @@ internal class LocalSendTransferReceiver(
             )
 
         }
+        transferStateStore.clearIncomingTransferRequest(requestId = receivingSession.sessionId)
+        transferStateStore.finishActiveSessionTransfers(
+            sessionId = receivingSession.sessionId,
+            finalStatus = TransferStatus.Cancelled,
+        )
+
+        // 关闭输入流可能等待系统 I/O，先释放会话并结束记录，避免阻塞下一批审批。
         receivingSession.activeInputStreams
-            .toList()
             .forEach { inputStream ->
 
                 catchingResult(
@@ -933,11 +968,6 @@ internal class LocalSendTransferReceiver(
                     }
 
             }
-        transferStateStore.clearIncomingTransferRequest(requestId = receivingSession.sessionId)
-        transferStateStore.finishActiveSessionTransfers(
-            sessionId = receivingSession.sessionId,
-            finalStatus = TransferStatus.Cancelled,
-        )
 
     }
 

@@ -5,9 +5,9 @@ import android.net.LinkProperties
 import android.net.Network
 
 /**
- * 把系统网络变化交给发现组件合并重建，不在系统回调线程执行套接字读写。
+ * 把默认网络变化通知网络适配器，不在系统回调线程查询 DNS 或读写套接字。
  *
- * @param onNetworkChanged 通知发现组件合并重建的轻量回调，不在平台回调线程直接执行地址解析或阻塞组播 I/O。
+ * @param onNetworkChanged 通知适配器重新判断当前链路的轻量回调。
  */
 internal class LocalSendNetworkCallback(
     private val onNetworkChanged: () -> Unit,

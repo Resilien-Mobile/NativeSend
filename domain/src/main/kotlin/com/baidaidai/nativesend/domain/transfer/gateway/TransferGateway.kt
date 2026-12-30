@@ -16,45 +16,78 @@ interface TransferGateway {
     // 传输状态与独立事件流
 
     /**
-     * 观察接收监听器、附近设备、待审批请求和逐文件进度快照。
+     * 获取接收监听器、附近设备、待审批请求和逐文件进度的实时快照。订阅和取消订阅都不会改变监听器生命周期。
      *
-     * @return 持有最新传输快照的状态流；新订阅者立即获得当前值。
+     * ```kotlin
+     * val nearbyPeers = transferGateway
+     *     .observeTransferState()
+     *     .value
+     *     .peers
+     * ```
+     *
+     * @return 持有最新 [TransferState] 的只读状态流，新订阅者立即获得当前值。
      */
     fun observeTransferState(): StateFlow<TransferState>
 
     /**
-     * 观察接收文件提交成功后的单次事件，供系统通知使用。
+     * 观察文件成功保存后的单次事件。由运行时协调器统一消费，再分发给前台和通知。
+     * 额外收集者会分走事件，可能导致操作提示或完成通知缺失。
      *
-     * @return 已成功保存的接收文件事件流，每个事件携带文件最终 URI 和内容类型。
+     * ```kotlin
+     * val receivedFiles = transferGateway.observeReceivedFiles()
+     * ```
+     *
+     * @return 每个事件仅交给一个收集者的接收记录流，记录包含最终 URI 和内容类型。
      */
     fun observeReceivedFiles(): Flow<TransferRecord>
 
     /**
-     * 观察设备发现、接收和后台传输的领域错误事件。
+     * 接收设备发现、后台收发和资源释放过程中产生的错误。由运行时协调器集中收集并转交界面。
      *
-     * @return 与传输状态分离的领域错误流，供应用层转发到用户确认弹窗。
+     * ```kotlin
+     * val transferErrors = transferGateway.observeErrors()
+     * ```
+     *
+     * @return 每个错误仅交给一个收集者的事件流。主动调用的结果由相应操作直接返回。
      */
     fun observeErrors(): Flow<TransferError>
 
     // 接收监听器生命周期与配置
 
     /**
-     * 按当前偏好启动接收监听器及附近设备发现，返回实际启动结果。
+     * 按偏好启动局域网监听器并安排设备发现。已有监听器时复用当前实例，需要更换端口时应先调用 [stop]。
+     * 局部的设备发现故障通过 [observeErrors] 上报。
      *
-     * @param settings 启动本机监听器、设备公告及接收审批策略使用的完整偏好快照。
-     * @return 启动结果；监听端口、证书或网络资源无法建立时返回传输领域错误。
+     * ```kotlin
+     * val startupResult = transferGateway.start(settings = appSettings)
+     * ```
+     *
+     * @param settings 本轮监听使用的设备公告、端口及收发策略快照。
+     * @return 监听器启动或已在运行时成功，设备标识读取、端口绑定等启动失败返回 [TransferError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend fun start(
         settings: AppSettings
     ): Result<Unit, TransferError>
 
-    /** 终止监听器与发现任务，并清理仍在运行的传输会话。 */
+    /**
+     * 停止监听与设备发现，取消仍在运行的传输会话并释放连接。资源释放失败通过 [observeErrors] 上报。
+     *
+     * ```kotlin
+     * transferGateway.stop()
+     * ```
+     */
     fun stop()
 
     /**
-     * 同步传输运行配置与接收策略，必要时重新建立监听器。
+     * 更新运行时公告和收发策略。关闭接收会拒绝待审批请求，开启自动保存会同意仍待审批的请求。
+     * 此操作不会重新绑定端口，换端口时由运行时协调器串行执行 [stop] 和 [start]。
      *
-     * @param settings 最新的设备名称、端口、接收开关与保存策略；后续协商应使用该配置。
+     * ```kotlin
+     * transferGateway.syncSettings(settings = appSettings)
+     * ```
+     *
+     * @param settings 最新配置快照，设备名称变化时会触发发现信息刷新。
      */
     fun syncSettings(
         settings: AppSettings
@@ -62,14 +95,25 @@ interface TransferGateway {
 
     // 附近设备发现与手动注册
 
-    /** 清理失效设备并重新公告本机、发现附近接收端。 */
+    /**
+     * 刷新本机地址、清理失效设备并重新公告在线状态。附近设备列表通过 [observeTransferState] 持续更新。
+     *
+     * ```kotlin
+     * transferGateway.refresh()
+     * ```
+     */
     fun refresh()
 
     /**
-     * 向指定地址交换设备信息并登记可用对端。
+     * 与指定地址交换设备信息，发现新的对端后更新 [observeTransferState] 中的附近设备列表。
      *
-     * @param address 用户输入并完成首尾空白清理的设备地址，可携带协议及端口。
-     * @return 身份信息交换和设备登记结果；地址无效或连接失败时返回传输领域错误。
+     * ```kotlin
+     * val registrationResult = transferGateway.registerPeer(address = "192.168.1.10:53317")
+     * ```
+     *
+     * @param address 已去除首尾空白的 IP 或主机名，可携带协议和端口。
+     * @return 完成设备信息交换时返回 `Ok(Unit)`。地址无效、连接或身份校验失败时返回 [TransferError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend fun registerPeer(
         address: String
@@ -78,24 +122,44 @@ interface TransferGateway {
     // 发送批次与接收会话控制
 
     /**
-     * 向目标设备申请接收并发送本批文件，返回整个批次的领域结果。
+     * 确认目标设备身份并协商接收，依次上传对端接受的文件。对端已在协商阶段接收完整内容时跳过上传。
+     * 部分文件被拒绝时仍会发送获准的文件，单项结果通过 [observeTransferState] 查看。
      *
-     * @param peer 本次发送的目标设备，包含连接地址与证书标识。
-     * @param files 已解析的文件或文字内容，按批次进行接收协商。
-     * @param pin 接收设备要求的可选校验码。
-     * @return 接收协商与上传的批次结果；拒绝、取消、身份校验或传输失败时返回传输领域错误。
+     * ```kotlin
+     * val sendResult = transferGateway.send(
+     *     peer = selectedPeer,
+     *     files = selectedFiles,
+     *     pin = receiverPin,
+     * )
+     * ```
+     *
+     * @param peer 本次发送的目标设备，包含目标 HTTP 监听地址和端口。
+     * @param files 非空的共享项列表。每项应具有可读内容和已知的非负字节长度。
+     * @param pin 接收端要求的可选校验码，未启用时传 null。
+     * @param onSessionStarted 等待记录发布后、首次协商前，在工作线程回调一次本机会话标识。
+     * 可用它筛选 [TransferRecord.sessionId] 或调用 [abortTransfer]。未创建会话时不会回调。
+     * @return 所有共享项均已接收时返回 `Ok(Unit)`。校验失败、部分或全部拒绝、用户取消或上传失败时返回 [TransferError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播，区别于用户主动调用 [abortTransfer]。
      */
     suspend fun send(
         peer: Peer,
         files: List<SharedFile>,
         pin: String? = null,
+        onSessionStarted: (String) -> Unit = {},
     ): Result<Unit, TransferError>
 
     /**
-     * 按接收请求标识提交接受或拒绝结果，唤醒等待审批的会话。
+     * 将接收决定提交给等待审批的会话。只有第一次有效决定生效，过期或重复操作不会影响其他请求。
      *
-     * @param requestId 待用户审批的接收会话标识；不得使用单文件记录标识代替。
-     * @param isAccepted 是否允许该批次继续接收；false 会拒绝本次协商。
+     * ```kotlin
+     * transferGateway.respondToRequest(
+     *     requestId = incomingRequest.id,
+     *     isAccepted = true,
+     * )
+     * ```
+     *
+     * @param requestId 待审批的接收会话标识，来自当前 [TransferState.incoming]。
+     * @param isAccepted 同意接收整批内容时传 true，拒绝本次协商时传 false。
      */
     fun respondToRequest(
         requestId: String,
@@ -103,9 +167,13 @@ interface TransferGateway {
     )
 
     /**
-     * 按单文件传输记录标识找到所属会话并请求取消。
+     * 按本机会话或单文件记录标识取消整个收发会话。找不到活动会话时忽略，已经完成的文件保持原状。
      *
-     * @param transferId 本机单文件传输记录标识；取消会关闭该记录所属会话内仍在运行的收发。
+     * ```kotlin
+     * transferGateway.abortTransfer(transferId = transferRecord.id)
+     * ```
+     *
+     * @param transferId 本机 [TransferRecord.sessionId] 或单文件 [TransferRecord.id]。
      */
     fun abortTransfer(
         transferId: String

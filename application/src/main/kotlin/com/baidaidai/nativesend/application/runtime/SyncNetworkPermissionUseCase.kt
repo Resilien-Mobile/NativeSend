@@ -3,22 +3,26 @@ package com.baidaidai.nativesend.application.runtime
 import javax.inject.Inject
 
 /**
- * 同步系统本地网络授权结果，触发运行策略重新计算。
+ * 让界面和监听器共享同一份本地网络授权快照。
  *
- * @property transferRuntimeCoordinator 根据网络授权变化启动或停止接收监听器与前台服务的进程级协调器。
+ * @property transferRuntimeCoordinator 持有授权状态并根据最新授权协调服务。
  */
 class SyncNetworkPermissionUseCase @Inject constructor(
     private val transferRuntimeCoordinator: TransferRuntimeCoordinator,
 ) {
 
+    /** 只读授权状态，初始值来自系统查询。 */
+    val hasLocalNetworkPermission = transferRuntimeCoordinator.hasLocalNetworkPermission
+
     /**
-     * 同步系统本地网络授权结果，触发运行策略重新计算。
+     * 在系统授权回流、服务恢复或使用网络前刷新授权。授权变化会触发监听器与前台服务策略重算。
      *
-     * @param isGranted 当前系统要求的本地网络权限是否满足；撤销权限会触发关闭监听器和前台服务。
+     * ```kotlin
+     * if (!syncNetworkPermissionUseCase()) requestLocalNetworkPermission()
+     * ```
+     *
+     * @return 系统当前是否允许访问局域网，同步的授权状态可通过 [hasLocalNetworkPermission] 持续观察。
      */
-    operator fun invoke(
-        isGranted: Boolean
-    ) =
-        transferRuntimeCoordinator.syncLocalNetworkPermission(hasLocalNetworkPermission = isGranted)
+    operator fun invoke(): Boolean = transferRuntimeCoordinator.syncLocalNetworkPermission()
 
 }

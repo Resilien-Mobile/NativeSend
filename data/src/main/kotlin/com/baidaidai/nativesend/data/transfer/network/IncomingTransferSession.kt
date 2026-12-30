@@ -27,9 +27,11 @@ internal class IncomingTransferSession(
     // 一次性审批与批次取消
     val approvalDecision = CompletableDeferred<Boolean>()
     val isCancelled = AtomicBoolean(false)
-    // 单文件并发占用与完成消重
-    val uploadingFileIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    val completedFileIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    // 占用和完成集合仅在接收器的会话锁内访问，跨集合更新需在同一个临界区进行。
+    val uploadingFileIds = mutableSetOf<String>()
+    val completedFileIds = mutableSetOf<String>()
+
     // 活动正文资源与会话保鲜
     val activeInputStreams: MutableSet<InputStream> = ConcurrentHashMap.newKeySet()
     @Volatile var lastActivityTimeMillis: Long = System.currentTimeMillis()

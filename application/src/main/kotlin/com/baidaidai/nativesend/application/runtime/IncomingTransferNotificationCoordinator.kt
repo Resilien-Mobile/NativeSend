@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
 /**
- * 按界面可见性将同一个待审批请求交给弹窗或通知，审批完成和超时后清除对应通知。
+ * 按界面可见性将同一个待审批请求交给底部面板或通知，审批完成和超时后清除对应通知。
  *
  * @property transferGateway 提供当前待审批请求；请求只有在用户尚未作出选择时存在。
  * @property notificationGateway 发布和清除独立于完成提醒开关的后台审批通知。
@@ -29,7 +29,7 @@ class IncomingTransferNotificationCoordinator @Inject constructor(
     /**
      * 仅为不可见界面的待审批请求发布一次通知；回到界面、接受、拒绝或超时后清除它。
      *
-     * @param applicationVisibilityState 根布局持续同步的可见性；可见时由全局接收弹窗处理，不重复通知。
+     * @param applicationVisibilityState 根布局持续同步的可见性；可见时由全局接收面板处理，不重复通知。
      * @param foregroundServiceRunningState 常驻服务完成前台通知注册后的实际状态；只有运行中才允许发布关联服务的 CallStyle。
      * @return 通知发布、清除或权限不可用的领域错误流；通知不可用不会自动接受任何内容。
      */

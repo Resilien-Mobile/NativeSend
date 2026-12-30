@@ -11,20 +11,33 @@ interface NotificationGateway {
     // 来件审批通知
 
     /**
-     * 为待确认接收请求发布 CallStyle；系统拒绝按钮拒收，接听按钮接收，不依赖完成提醒开关。
+     * 在前台服务的持续通知上显示审批操作。用户选择“拒绝”或“接听”时才提交对应决定。
+     * 此操作使用独立的审批频道，不受接收完成提醒开关影响。
      *
-     * @param incomingRequest 尚未得到用户决定的接收请求，提供审批身份、来源及文件清单。
-     * @return 已关联前台服务并发布时为 true；权限或频道禁用、服务未就绪时为 false，平台失败返回通知领域错误。
+     * ```kotlin
+     * val approvalResult = notificationGateway.postIncomingTransferNotification(
+     *     incomingRequest = incomingRequest,
+     * )
+     * ```
+     *
+     * @param incomingRequest 等待审批的请求，提供来源设备、文件清单和用于校验按钮操作的请求标识。
+     * @return 提交成功为 true，权限或频道禁用、服务未就绪时为 false，平台调用失败返回 [NotificationError]。
      */
     fun postIncomingTransferNotification(
         incomingRequest: IncomingRequest,
     ): Result<Boolean, NotificationError>
 
     /**
-     * 将指定请求的审批样式恢复为持续服务状态，不移除必须保留的前台通知或已完成文件通知。
+     * 审批结束或界面恢复可见时，将匹配的审批通知还原为最新服务状态。不会停止服务或撤销文件完成通知。
      *
-     * @param requestId 已响应、撤销或超时的接收请求标识；已恢复、服务已停止或不是当前请求时按成功处理。
-     * @return 通知撤销结果；平台清理失败时返回保留原始原因的通知领域错误。
+     * ```kotlin
+     * val restoreResult = notificationGateway.clearIncomingTransferNotification(
+     *     requestId = incomingRequest.id,
+     * )
+     * ```
+     *
+     * @param requestId 要撤下审批操作的请求标识。旧请求不能清除新请求的审批入口。
+     * @return 已还原、请求不匹配或服务已停止时均成功。系统更新失败返回 [NotificationError]。
      */
     fun clearIncomingTransferNotification(
         requestId: String,
@@ -33,23 +46,28 @@ interface NotificationGateway {
     // 接收完成通知
 
     /**
-     * 检查前确保接收通知频道已注册，再确认系统权限、应用和频道是否允许展示通知。
+     * 确保接收完成频道已注册，再查询系统权限、应用和频道开关。检查过程中不会请求权限或修改应用内偏好。
      *
-     * @return 通知是否可展示；系统或频道正常禁用返回 false，检查异常返回通知领域错误。
+     * ```kotlin
+     * val availability = notificationGateway.canPostReceiveNotifications()
+     * ```
+     *
+     * @return 允许发布时为 true，权限缺失或任一相关开关关闭时为 false，注册或查询失败返回 [NotificationError]。
      */
     fun canPostReceiveNotifications(): Result<Boolean, NotificationError>
 
     /**
-     * 为已保存的接收文件发布系统通知；正常禁用返回 false，平台失败返回领域错误。
+     * 为一个已保存文件发布接收完成通知。调用方先检查用户偏好，点击通知时再由系统选择应用打开原文件。
      *
-     * @param record 已成功提交保存的接收文件记录；名称、内容类型和保存 URI 用于通知及打开文件入口。
-     * @return 通知成功发布时为 true，系统权限或频道禁用、记录尚未完成接收或缺少 URI 时为 false；平台发布失败时返回通知领域错误。
+     * ```kotlin
+     * val notificationResult = notificationGateway.postReceivedFileNotification(record = receivedFile)
+     * ```
+     *
+     * @param record 已成功提交保存的接收记录，提供名称、来源、内容类型和可读取的本机 URI。
+     * @return 成功提交为 true。非已完成的接收记录、缺少 URI 或通知禁用时为 false，平台失败返回 [NotificationError]。
      */
     fun postReceivedFileNotification(
         record: TransferRecord
     ): Result<Boolean, NotificationError>
 
 }
-
-/** 文件保存完成后使用的系统通知频道标识，与系统设置入口共享。 */
-const val RECEIVE_NOTIFICATION_CHANNEL_ID = "received_files"

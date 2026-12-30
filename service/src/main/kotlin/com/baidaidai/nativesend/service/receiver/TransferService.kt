@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import com.baidaidai.nativesend.application.runtime.HasNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.runtime.ReportForegroundServiceFailureUseCase
 import com.baidaidai.nativesend.application.runtime.SyncForegroundServiceStateUseCase
 import com.baidaidai.nativesend.application.runtime.SyncNetworkPermissionUseCase
@@ -25,11 +24,11 @@ import com.baidaidai.nativesend.domain.transfer.model.TransferState
 import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
 import com.baidaidai.nativesend.service.R
 import com.github.michaelbull.result.Result
-import com.github.michaelbull.result.mapError
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
-import com.github.michaelbull.result.runCatching
+import com.baidaidai.nativesend.core.result.catchingResult
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +49,6 @@ class TransferService : Service() {
     @Inject lateinit var syncNetworkPermissionUseCase: SyncNetworkPermissionUseCase
     @Inject lateinit var getSettingsUseCase: GetSettingsUseCase
     @Inject lateinit var setForegroundServiceEnabledUseCase: SetForegroundServiceEnabledUseCase
-    @Inject lateinit var hasNetworkPermissionUseCase: HasNetworkPermissionUseCase
     @Inject lateinit var reportForegroundServiceFailureUseCase: ReportForegroundServiceFailureUseCase
 
     // 传输进度、通知关联与服务内协程
@@ -58,7 +56,7 @@ class TransferService : Service() {
     @Inject lateinit var transferServiceNotificationHost: TransferServiceNotificationHost
     private val foregroundServiceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serviceLifecycleJob: Job? = null
-    private var isServiceStopping = false
+    private val isServiceStopping = AtomicBoolean(false)
 
     // Android 服务生命周期
 
@@ -100,7 +98,7 @@ class TransferService : Service() {
             return START_NOT_STICKY
 
         }
-        if (isServiceStopping) return START_NOT_STICKY
+        if (isServiceStopping.get()) return START_NOT_STICKY
         if (serviceLifecycleJob?.isActive != true) {
 
             syncForegroundServicePrerequisites()
@@ -142,13 +140,9 @@ class TransferService : Service() {
         serviceLifecycleJob = foregroundServiceScope.launch {
 
             val appSettings = getSettingsUseCase()
-            if (!appSettings.isForegroundServiceEnabled || !hasNetworkPermissionUseCase()) {
+            if (!appSettings.isForegroundServiceEnabled || !syncNetworkPermissionUseCase()) {
 
                 stopSelf()
-
-            } else {
-
-                syncNetworkPermissionUseCase(isGranted = true)
 
             }
 
@@ -159,7 +153,7 @@ class TransferService : Service() {
     /** 通知按钮触发时先关闭持久化启用偏好，再结束服务，失败仍通过领域通道上报。 */
     private fun stopTransferServiceFromNotification() {
 
-        isServiceStopping = true
+        if (!isServiceStopping.compareAndSet(false, true)) return
         serviceLifecycleJob?.cancel()
         serviceLifecycleJob = foregroundServiceScope.launch {
 
@@ -189,7 +183,7 @@ class TransferService : Service() {
         failure: RuntimeError
     ) {
 
-        isServiceStopping = true
+        if (!isServiceStopping.compareAndSet(false, true)) return
         reportForegroundServiceFailureUseCase(failure = failure)
         stopSelf()
 
@@ -290,7 +284,16 @@ class TransferService : Service() {
      * @return 前台通知注册及实际运行状态同步的结果；系统调用失败时返回保留原始原因的运行时领域错误。
      */
     private fun startForegroundServiceNotification(): Result<Unit, RuntimeError> =
-        runCatching {
+        catchingResult(
+            mapError = { error ->
+
+                RuntimeError(
+                    message = "前台服务启动失败：${error.localizedMessage ?: "请重新开启服务"}",
+                    cause = error,
+                )
+
+            },
+        ) {
 
             createForegroundServiceNotificationChannel()
             val serviceNotification = createForegroundServiceNotification(statusMessage = "接收服务正在启动")
@@ -307,14 +310,6 @@ class TransferService : Service() {
             syncForegroundServiceStateUseCase(isRunning = true)
 
         }
-            .mapError { error ->
-
-                RuntimeError(
-                    message = "前台服务启动失败：${error.localizedMessage ?: "请重新开启服务"}",
-                    cause = error,
-                )
-
-            }
 
     /** 注册不响铃、不显示角标的持续接收服务通知频道。 */
     private fun createForegroundServiceNotificationChannel() {
@@ -402,7 +397,16 @@ class TransferService : Service() {
     private fun updateForegroundServiceNotification(
         statusMessage: String
     ): Result<Unit, RuntimeError> =
-        runCatching {
+        catchingResult(
+            mapError = { error ->
+
+                RuntimeError(
+                    message = "无法更新前台服务通知：${error.localizedMessage ?: "请重新开启服务"}",
+                    cause = error,
+                )
+
+            },
+        ) {
 
             transferServiceNotificationHost.updateServiceNotification(
                 service = this,
@@ -410,13 +414,5 @@ class TransferService : Service() {
             )
 
         }
-            .mapError { error ->
-
-                RuntimeError(
-                    message = "无法更新前台服务通知：${error.localizedMessage ?: "请重新开启服务"}",
-                    cause = error,
-                )
-
-            }
 
 }

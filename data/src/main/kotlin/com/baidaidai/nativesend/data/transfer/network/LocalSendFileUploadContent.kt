@@ -15,6 +15,8 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -61,7 +63,7 @@ internal class LocalSendFileUploadContent(
      * 按 64 KiB 分块读取源文件，并在写入通道后每约 100ms 发布字节进度。
      *
      * @param requestChannel 当前请求的正文通道，写入完成后才推进已传字节；源输入流始终用 use 关闭。
-     * @return 完整内容写入且实际大小等于声明值时为 Ok；打开、读写、长度变化或取消时为 Err。
+     * @return 写入完整且长度匹配时为 Ok，打开、读写或长度变化等失败为 Err。请求协程取消会关闭源输入流并继续传播。
      */
     private suspend fun copySharedFileToRequestChannel(
         requestChannel: ByteWriteChannel
@@ -79,15 +81,16 @@ internal class LocalSendFileUploadContent(
 
             withContext(context = Dispatchers.IO) {
 
+                checkUploadActive()
                 openSharedFileInputStream()
                     .use { sourceInputStream ->
 
-                        val readBuffer = ByteArray(size = 65_536)
+                        val readBuffer = ByteArray(size = LOCAL_SEND_FILE_BUFFER_BYTES)
                         var transferredBytes = 0L
                         var lastProgressTimeMillis = 0L
                         while (true) {
 
-                            ensureOutgoingSessionActive()
+                            checkUploadActive()
                             val readBytes = sourceInputStream.read(readBuffer)
                             if (readBytes < 0) break
                             if (readBytes == 0) continue
@@ -99,7 +102,7 @@ internal class LocalSendFileUploadContent(
                                 endIndex = readBytes,
                             )
                             val currentTimeMillis = System.currentTimeMillis()
-                            if (currentTimeMillis - lastProgressTimeMillis > 100 || transferredBytes == sharedFile.size) {
+                            if (currentTimeMillis - lastProgressTimeMillis > LOCAL_SEND_PROGRESS_INTERVAL_MILLIS || transferredBytes == sharedFile.size) {
 
                                 transferStateStore.updateTransferredBytes(
                                     transferRecordId = transferRecordId,
@@ -137,9 +140,11 @@ internal class LocalSendFileUploadContent(
             }
             ?: throw IOException("无法打开文件 ${sharedFile.name}")
 
-    /** 在每次读写前检查批次取消标志，使已取消文件停止产生新的网络内容。 */
-    private fun ensureOutgoingSessionActive() {
+    /** 打开文件和每次读取前均检查请求协程与批次标记，防止已取消的上传继续读取文件。 */
+    private suspend fun checkUploadActive() {
 
+        currentCoroutineContext()
+            .ensureActive()
         if (outgoingTransferSession.isCancelled.get()) throw IOException("传输已取消")
 
     }
