@@ -117,6 +117,19 @@ class NativeSendSettingScreenViewModel @Inject constructor(
     }
 
     /**
+     * 保存局域网直连偏好，保存失败时通过设置页错误流提示用户。
+     *
+     * @param isVpnBypassEnabled 启用后仅在检测到 VPN 或 Fake-IP 时尝试 Wi-Fi 直连。
+     */
+    fun updateVpnBypassEnabled(
+        isVpnBypassEnabled: Boolean,
+    ) = syncSettingPreferences { currentPreferences ->
+
+        currentPreferences.copy(isVpnBypassEnabled = isVpnBypassEnabled)
+
+    }
+
+    /**
      * 同步接收开关；停用接收时同时关闭前台接收服务偏好。
      *
      * @param isReceiveEnabled 是否允许接收；传 false 时同时保存关闭前台接收服务的偏好。

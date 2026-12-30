@@ -25,11 +25,13 @@ import kotlinx.coroutines.withContext
  *
  * @param context 供身份存储、系统网络服务和内容解析使用的应用 Context，生命周期覆盖整个网络引擎。
  * @param applicationScope 承载发现会话、超时回收和远端取消等应用级任务。
+ * @param networkAdapter 设备发现与 HTTP 传输共用的局域网适配器。
  */
 @Singleton
-class NetworkEngine @Inject constructor(
+class NetworkEngine @Inject internal constructor(
     @ApplicationContext context: Context,
     @ApplicationScope applicationScope: CoroutineScope,
+    networkAdapter: LocalSendNetworkAdapter,
 ) {
 
     // 本机配置与生命周期
@@ -55,6 +57,7 @@ class NetworkEngine @Inject constructor(
     )
     private val httpTransport = LocalSendHttpTransport(
         protocolCodec = protocolCodec,
+        networkAdapter = networkAdapter,
     )
     private val networkAddressResolver = LocalNetworkAddressResolver(context = context)
 
@@ -93,6 +96,7 @@ class NetworkEngine @Inject constructor(
         httpTransport = httpTransport,
         transferStateStore = transferStateStore,
         networkAddressResolver = networkAddressResolver,
+        networkAdapter = networkAdapter,
     )
     private val requestRouter = LocalSendRequestRouter(
         protocolCodec = protocolCodec,
@@ -140,6 +144,7 @@ class NetworkEngine @Inject constructor(
                         createdHttpServer = newHttpServer
                         startNetworkServices(
                             newHttpServer = newHttpServer,
+                            listenPort = appSettings.port,
                         )
 
                     }
@@ -294,10 +299,12 @@ class NetworkEngine @Inject constructor(
      * 发布监听器所有权，成功后启动各后台职责；半启动状态在锁内回滚。
      *
      * @param newHttpServer 本次创建且尚未启动的服务端，在生命周期锁内登记所有权，失败时回滚全部已启动职责。
+     * @param listenPort 创建本次 HTTP 监听器时的端口快照，UDP 同时使用实际端口和标准发现端口。
      * @return 监听启动成功时为 Ok；监听启动失败为 Err，finally 保证不留下半启动网络资源。
      */
     private fun startNetworkServices(
         newHttpServer: KtorLocalSendServer,
+        listenPort: Int,
     ): Result<Unit, TransferError> {
 
         var isStartupCompleted = false
@@ -314,7 +321,10 @@ class NetworkEngine @Inject constructor(
                         deviceFingerprint = localDeviceFingerprint,
                     )
                     transferReceiver.startSessionExpiration()
-                    peerDiscovery.startDiscovery()
+                    peerDiscovery.startDiscovery(
+                        listenPort = listenPort,
+                        isVpnBypassEnabled = appSettings.isVpnBypassEnabled,
+                    )
                     isStartupCompleted = true
 
                 }

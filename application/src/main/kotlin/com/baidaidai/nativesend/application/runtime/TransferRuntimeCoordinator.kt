@@ -7,6 +7,7 @@ import com.baidaidai.nativesend.domain.notification.gateway.NotificationGateway
 import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.domain.runtime.gateway.ForegroundServiceGateway
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
+import com.baidaidai.nativesend.domain.setting.model.TransferNetworkSettings
 import com.baidaidai.nativesend.domain.setting.repository.SettingPreferencesRepository
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import com.baidaidai.nativesend.domain.transfer.model.TransferRecord
@@ -62,7 +63,7 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val mutableForegroundServiceRunningState = MutableStateFlow(false)
     val foregroundServiceRunningState = mutableForegroundServiceRunningState.asStateFlow()
     private var isForegroundServiceStartRequested = false
-    private var listeningPort: Int? = null
+    private var activeTransferNetworkSettings: TransferNetworkSettings? = null
 
     // 独立领域错误事件
     private val pendingRuntimeErrors = Channel<NativeSendError>(capacity = Channel.UNLIMITED)
@@ -328,9 +329,9 @@ class TransferRuntimeCoordinator @Inject constructor(
         val appSettings = transferRuntimeRequest.appSettings
         if (transferRuntimeRequest.isForegroundServiceRunning) isForegroundServiceStartRequested = false
 
-        // 端口改变时先释放旧连接，再按当前权限和生命周期决定是否重新监听。
-        if (listeningPort != null &&
-            listeningPort != appSettings.port
+        // 端口或直连偏好改变时先释放旧连接，再按当前权限和生命周期决定是否重新监听。
+        if (activeTransferNetworkSettings != null &&
+            activeTransferNetworkSettings != appSettings.transferNetworkSettings
         ) {
 
             stopTransferListener()
@@ -433,7 +434,7 @@ class TransferRuntimeCoordinator @Inject constructor(
     /**
      * 启动接收监听器，记录成功启动的网络配置，并将失败交给全局错误队列。
      *
-     * @param appSettings 本轮监听使用的完整偏好，仅在底层确认运行后记录监听端口。
+     * @param appSettings 本轮监听使用的完整偏好，仅在底层确认运行后记录监听端口与直连偏好。
      */
     private suspend fun startTransferListener(
         appSettings: AppSettings
@@ -443,7 +444,7 @@ class TransferRuntimeCoordinator @Inject constructor(
             .start(settings = appSettings)
             .onOk {
 
-                listeningPort = appSettings.port.takeIf {
+                activeTransferNetworkSettings = appSettings.transferNetworkSettings.takeIf {
 
                     transferGateway
                         .observeTransferState()
@@ -455,7 +456,7 @@ class TransferRuntimeCoordinator @Inject constructor(
             }
             .onErr { error ->
 
-                listeningPort = null
+                activeTransferNetworkSettings = null
                 pendingRuntimeErrors.send(element = error)
 
             }
@@ -466,7 +467,7 @@ class TransferRuntimeCoordinator @Inject constructor(
     private fun stopTransferListener() {
 
         transferGateway.stop()
-        listeningPort = null
+        activeTransferNetworkSettings = null
 
     }
 

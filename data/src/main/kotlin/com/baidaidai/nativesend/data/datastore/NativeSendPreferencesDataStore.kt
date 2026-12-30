@@ -60,6 +60,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
     private val keepScreenOnEnabledKey = booleanPreferencesKey("screen_on")
     private val saveDirectoryUriKey = stringPreferencesKey("directory")
     private val listenPortKey = intPreferencesKey("port")
+    private val vpnBypassEnabledKey = booleanPreferencesKey("vpn_bypass")
 
     // 读取错误事件：恢复成功前，多处订阅只上报一次。
     private val isSettingsReadErrorReported = AtomicBoolean(false)
@@ -191,6 +192,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
         this[receiveNotificationsEnabledKey] = appSettings.isReceiveNotificationEnabled
         this[keepScreenOnEnabledKey] = appSettings.isKeepScreenOnEnabled
         this[listenPortKey] = appSettings.port
+        this[vpnBypassEnabledKey] = appSettings.isVpnBypassEnabled
         appSettings.saveTreeUri?.let { directoryUri ->
 
             this[saveDirectoryUriKey] = directoryUri
@@ -230,6 +232,7 @@ class NativeSendPreferencesDataStore @Inject constructor(
                 it in validListenPorts
 
             } ?: DEFAULT_LISTEN_PORT,
+        isVpnBypassEnabled = this[vpnBypassEnabledKey] ?: false,
     )
 
 }

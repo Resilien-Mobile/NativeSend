@@ -114,7 +114,14 @@ internal class LocalSendTransferSender(
         onSessionStarted: (String) -> Unit,
     ): Result<Unit, TransferError> {
 
-        val sendingSession = createOutgoingTransferSession(targetPeer = targetPeer)
+        // 在构造包含清单与 PIN 的请求之前完成无正文探测，之后不跨路由重放。
+        val httpRoute = httpTransport
+            .resolveHttpRoute(targetPeer = targetPeer)
+            .getOrElse { error -> return Err(error = error) }
+        val sendingSession = createOutgoingTransferSession(
+            targetPeer = targetPeer,
+            httpRoute = httpRoute,
+        )
         var sendingFailure: TransferError? = null
         return try {
 
@@ -242,15 +249,18 @@ internal class LocalSendTransferSender(
      * 为本次发送分配本地批次 ID，并注册到可取消的发送会话集合。
      *
      * @param targetPeer 接收设备，后续协商、上传及撤销均使用该地址和端口。
+     * @param httpRoute 本次发送确认的网络快照，切网后不得重用。
      * @return 具有新 UUID 的本地会话；返回前已加入可取消会话集合，由发送入口最终移除。
      */
     private fun createOutgoingTransferSession(
         targetPeer: Peer,
+        httpRoute: LocalSendHttpRoute,
     ): OutgoingTransferSession = OutgoingTransferSession(
         localSessionId = UUID
             .randomUUID()
             .toString(),
         targetPeer = targetPeer,
+        httpRoute = httpRoute,
     )
         .also { sendingSession ->
 
@@ -628,6 +638,7 @@ internal class LocalSendTransferSender(
                     .andThen {
 
                         httpTransport.executePeerRequest(
+                            httpRoute = sendingSession.httpRoute,
                             httpRequest = httpRequest,
                             readResponse = readResponse,
                         )
@@ -646,6 +657,12 @@ internal class LocalSendTransferSender(
                 sendingSession.isCancelled.get() -> {
 
                     Err(error = TransferError(message = "传输已取消"))
+
+                }
+                sendingSession.httpRoute.wifiRoute != null &&
+                    sendingSession.httpRoute.wifiRoute !== httpTransport.wifiRoute -> {
+
+                    Err(error = TransferError(message = "Wi-Fi 网络已变化，请重新选择设备"))
 
                 }
                 else -> {
@@ -840,6 +857,7 @@ internal class LocalSendTransferSender(
 
             }
         httpTransport.executePeerCleanupRequest(
+            httpRoute = sendingSession.httpRoute,
             httpRequest = cancellationRequest,
         ) { httpResponse ->
 

@@ -15,7 +15,7 @@ import javax.inject.Inject
  * 在同一次偏好更新中校验传输网络配置、设备名称和接收策略。
  *
  * @property settingPreferencesRepository 提供最新快照并原子保存通过校验的设置。
- * @property transferGateway 仅在监听端口变更时读取活动传输，避免重启监听器中断收发。
+ * @property transferGateway 仅在监听端口或 VPN 直连偏好变更时读取活动传输，避免重启监听器中断收发。
  */
 class SyncSettingsUseCase @Inject constructor(
     private val settingPreferencesRepository: SettingPreferencesRepository,
@@ -54,14 +54,15 @@ class SyncSettingsUseCase @Inject constructor(
             }
 
             // 等待审批和收发期间只阻止需要重建监听器的变更。
-            if (updatedSettings.port != currentSettings.port &&
+            if (updatedSettings.transferNetworkSettings != currentSettings.transferNetworkSettings &&
                 hasActiveTransfers()
             ) {
 
+                val settingName = if (updatedSettings.port != currentSettings.port) "端口" else "“绕过 VPN”选项"
                 return@syncSettings Err(
                     error = SettingError(
-                        title = "无法修改端口",
-                        message = "请等待传输完成后再修改端口",
+                        title = "无法修改$settingName",
+                        message = "请等待传输完成后再修改$settingName",
                     ),
                 )
 

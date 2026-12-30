@@ -68,6 +68,26 @@ internal class LocalSendProtocolCodec(
     }
 
     /**
+     * 对尚未通过组播或注册确认的设备执行严格校验，防止同端口其他服务被列为发送目标。
+     * LocalSend 的 info 响应可以省略端口和协议。
+     *
+     * @param deviceInfo 由候选设备返回的设备信息。
+     * @return 是否包含 LocalSend v2 的版本号、非空昵称和设备标识。
+     */
+    fun isLocalSendDeviceInfo(
+        deviceInfo: JSONObject,
+    ): Boolean {
+
+        val version = deviceInfo.opt("version") as? String ?: return false
+        val alias = deviceInfo.opt("alias") as? String ?: return false
+        val fingerprint = deviceInfo.opt("fingerprint") as? String ?: return false
+        return version.startsWith(prefix = "2.") &&
+            alias.isNotBlank() && alias.length <= 120 &&
+            fingerprint.isNotBlank() && fingerprint.length <= 256
+
+    }
+
+    /**
      * 检查公告或响应能否用于本版的 HTTP 请求。缺省协议沿用 HTTP，不改写显式声明的其他协议。
      *
      * @param deviceInfo 待解析的 LocalSend 设备元数据。

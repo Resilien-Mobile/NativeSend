@@ -1,6 +1,7 @@
 package com.baidaidai.nativesend.data.transfer.network
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.android.Android
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
@@ -17,18 +18,46 @@ private const val SOCKET_TIMEOUT_MILLIS = 90_000
 /**
  * LocalSend 的 Android HTTP 客户端。禁止自动重定向，确保文件正文和会话令牌只发往选定设备。
  * 同一轮监听复用一个客户端，独立撤销请求由调用方通过 use 管理。
+ *
+ * @property wifiRoute 指定时仅允许向选定 Wi-Fi 网段发送，默认使用系统路由。
  */
-internal class KtorLocalSendClient : Closeable {
+internal class KtorLocalSendClient(
+    val wifiRoute: LocalSendWifiRoute? = null,
+) : Closeable {
 
     // 传输总时长不设上限，连接和无数据活动的超时分别限制。
-    private val httpClient = HttpClient(engineFactory = Android) {
+    private val wifiEngine = wifiRoute?.let { route ->
 
-        engine {
+        WifiLocalSendClientEngine(openConnection = route::openConnection)
 
-            connectTimeout = CONNECTION_TIMEOUT_MILLIS
-            socketTimeout = SOCKET_TIMEOUT_MILLIS
+    }
+    private val httpClient = if (wifiEngine == null) {
+
+        HttpClient(engineFactory = Android) {
+
+            configureLocalSendRequests()
+            engine {
+
+                connectTimeout = CONNECTION_TIMEOUT_MILLIS
+                socketTimeout = SOCKET_TIMEOUT_MILLIS
+
+            }
 
         }
+
+    } else {
+
+        HttpClient(engine = wifiEngine) {
+
+            configureLocalSendRequests()
+
+        }
+
+    }
+
+    /** 两种路由共用响应处理、超时和重定向策略，避免会话凭据离开选定设备。 */
+    private fun HttpClientConfig<*>.configureLocalSendRequests() {
+
         expectSuccess = false
         followRedirects = false
         install(plugin = HttpTimeout) {
@@ -80,7 +109,16 @@ internal class KtorLocalSendClient : Closeable {
 
         } finally {
 
-            httpClient.close()
+            try {
+
+                httpClient.close()
+
+            } finally {
+
+                // Ktor 仅代管工厂创建的引擎，直连引擎实例由本客户端释放。
+                wifiEngine?.close()
+
+            }
 
         }
 

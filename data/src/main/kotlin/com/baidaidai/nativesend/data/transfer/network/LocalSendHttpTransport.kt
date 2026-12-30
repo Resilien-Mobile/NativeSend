@@ -10,6 +10,7 @@ import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.andThen
 import com.github.michaelbull.result.flatten
 import com.github.michaelbull.result.getOrElse
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
@@ -22,6 +23,7 @@ import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.ConnectException
+import java.net.SocketException
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,36 +33,160 @@ import org.json.JSONObject
  * 为一轮局域网监听复用 HTTP 客户端，负责设备注册、发送和有界响应读取。
  *
  * @param protocolCodec 生成注册路由、本机设备信息并解码对端返回的信息。
+ * @param networkAdapter 根据当前网络和无正文探测结果选择本次主动连接的路径。
  */
 internal class LocalSendHttpTransport(
     private val protocolCodec: LocalSendProtocolCodec,
+    private val networkAdapter: LocalSendNetworkAdapter,
 ) {
 
-    // 监听期间复用同一个 HTTP 客户端。
+    // 监听周期持有系统客户端，发现会话在网络变化时单独替换直连客户端。
     @Volatile private var sharedHttpClient: KtorLocalSendClient? = null
 
+    @Volatile private var wifiHttpClient: KtorLocalSendClient? = null
+
+    /** 发现所用的路由和 HTTP 客户端一同发布，不额外维护网络状态。 */
+    val wifiRoute: LocalSendWifiRoute?
+        get() = wifiHttpClient?.wifiRoute
+
     /**
-     * 校验注册响应格式，不根据响应改写用户选择的主机地址。
+     * 主动连接和发送时重新验证可用路径，避免沿用发现阶段的旧代理。
+     *
+     * @param targetPeer 从公告或手动连接获得的目标设备。
+     * @return 选定的路径或设备核验失败。发送方整批复用同一快照。
+     */
+    suspend fun resolveHttpRoute(
+        targetPeer: Peer,
+    ): Result<LocalSendHttpRoute, TransferError> = networkAdapter.resolveHttpRoute(
+        targetPeer = targetPeer,
+        wifiRoute = wifiRoute,
+        fetchPeerInfo = { candidateRoute ->
+
+            fetchPeerInfo(
+                targetPeer = targetPeer,
+                httpRoute = candidateRoute,
+            )
+
+        },
+    )
+
+    /**
+     * 自动发现只读取公开的设备信息。候选地址未运行 LocalSend 是正常情况，不向用户弹出连接错误。
+     *
+     * @param targetPeer 当前待确认的局域网地址。
+     * @param httpRoute 网络适配器为本次查询选定的路径。
+     * @return 符合 LocalSend v2 的设备信息，未响应或协议不兼容时返回 null。
+     */
+    suspend fun findLocalSendPeer(
+        targetPeer: Peer,
+        httpRoute: LocalSendHttpRoute,
+    ): Peer? = fetchPeerInfo(
+        targetPeer = targetPeer,
+        httpRoute = httpRoute,
+        isDiscovery = true,
+    )
+        .getOrElse { null }
+
+    /**
+     * 只读 LocalSend 设备信息，不携带发件人、PIN、文件名或令牌。探测有独立的短超时。
+     *
+     * @param targetPeer 用户本次选定的地址。
+     * @param httpRoute 适配器提供的候选路由。
+     * @param isDiscovery 自动发现时缩短超时，并拒绝不是 LocalSend v2 的响应。
+     * @return 对方的 HTTP 设备信息，供适配器核对端点与标识。
+     */
+    private suspend fun fetchPeerInfo(
+        targetPeer: Peer,
+        httpRoute: LocalSendHttpRoute,
+        isDiscovery: Boolean = false,
+    ): Result<Peer, TransferError> {
+
+        val infoRequest = HttpRequestBuilder()
+            .apply {
+
+                method = HttpMethod.Get
+                url(
+                    url = protocolCodec.createPeerRouteUrl(
+                        targetPeer = targetPeer,
+                        routeName = "info",
+                    ),
+                )
+                timeout {
+
+                    connectTimeoutMillis = if (isDiscovery) 600L else 2_000L
+                    socketTimeoutMillis = if (isDiscovery) 900L else 3_000L
+                    if (isDiscovery) requestTimeoutMillis = 1_200L
+
+                }
+
+            }
+        return executePeerRequest(
+            httpRoute = httpRoute,
+            httpRequest = infoRequest,
+        ) { response ->
+
+            decodePeerResponse(
+                response = response,
+                targetPeer = targetPeer,
+                isProxyProbe = httpRoute.openProxyConnection != null,
+                isDiscovery = isDiscovery,
+            )
+
+        }
+            .flatten()
+
+    }
+
+    /**
+     * 校验注册和探测共用的响应格式，不根据响应改写用户选择的主机地址。
      *
      * @param response 有效期内的设备信息响应。
      * @param targetPeer 用户选择的地址和默认端口。
+     * @param isProxyProbe 仅在代理探测收到网关错误时补充局域网规则提示。
+     * @param isDiscovery 未知设备必须主动声明兼容的版本、名称和标识。
      * @return HTTP 设备信息，或保留具体状态码及协议不兼容原因的领域错误。
      */
     private suspend fun decodePeerResponse(
         response: HttpResponse,
         targetPeer: Peer,
+        isProxyProbe: Boolean,
+        isDiscovery: Boolean = false,
     ): Result<Peer, TransferError> {
 
         val statusCode = response.status.value
         if (statusCode !in 200..299) {
 
-            return Err(error = TransferError(message = "设备返回 $statusCode"))
+            val message = when {
+
+                isProxyProbe && statusCode in 502..504 -> {
+
+                    "本地代理返回 $statusCode。请检查设备是否在线及局域网直连规则。"
+
+                }
+                isProxyProbe && statusCode == 407 -> {
+
+                    "本地代理要求身份验证，请检查 VPN 的本地代理设置。"
+
+                }
+                else -> {
+
+                    "设备返回 $statusCode"
+
+                }
+
+            }
+            return Err(error = TransferError(message = message))
 
         }
         val deviceInfo = readResponseJson(
             httpResponse = response,
             maximumBytes = LOCAL_SEND_DEVICE_INFO_MAX_BYTES,
         )
+        if (isDiscovery && !protocolCodec.isLocalSendDeviceInfo(deviceInfo = deviceInfo)) {
+
+            return Err(error = TransferError(message = "未识别到 LocalSend 设备"))
+
+        }
         if (!protocolCodec.supportsHttp(deviceInfo = deviceInfo)) {
 
             return Err(error = TransferError(message = "仅支持 HTTP 传输，请在对方设备上关闭加密"))
@@ -78,7 +204,7 @@ internal class LocalSendHttpTransport(
 
     // 手动地址解析与设备注册
     /**
-     * 以 HTTP 注册手动输入的设备，不自动切换其他协议。
+     * 手动输入的设备可用代理探测结果直接加入列表，避免向陌生地址发送本机资料。
      *
      * @param deviceAddress IP、主机名或带 http:// 前缀的地址，允许指定端口。
      * @return 注册成功时返回远端设备；地址无效、使用不兼容协议或连接失败时返回领域错误。
@@ -90,7 +216,21 @@ internal class LocalSendHttpTransport(
         resolveManualPeerAddress(deviceAddress = deviceAddress)
             .andThen { targetPeer ->
 
-                registerPeerWithDeviceInfo(targetPeer = targetPeer)
+                val selectedRoute = resolveHttpRoute(targetPeer = targetPeer)
+                    .getOrElse { error -> return@withContext Err(error = error) }
+                val verifiedPeer = selectedRoute.verifiedPeer
+                if (verifiedPeer != null) {
+
+                    Ok(value = verifiedPeer)
+
+                } else {
+
+                    registerPeerWithDeviceInfo(
+                        targetPeer = targetPeer,
+                        registrationRoute = selectedRoute.wifiRoute,
+                    )
+
+                }
 
             }
 
@@ -174,10 +314,12 @@ internal class LocalSendHttpTransport(
      * 向选定地址发送设备信息，使用协议返回的设备标识更新发现结果。
      *
      * @param targetPeer 发现或手动输入的目标地址和监听端口。
+     * @param registrationRoute 仅限直连或系统网络，自动回应组播不主动使用代理。
      * @return 注册成功返回对端信息；连接失败、非成功状态或响应不符合协议时返回领域错误。
      */
     suspend fun registerPeerWithDeviceInfo(
         targetPeer: Peer,
+        registrationRoute: LocalSendWifiRoute? = wifiRoute?.takeIf { it.containsPeer(host = targetPeer.ip) },
     ): Result<Peer, TransferError> = catchingResult(mapError = ::createConnectionError) {
 
         val registrationRequest = HttpRequestBuilder()
@@ -200,12 +342,13 @@ internal class LocalSendHttpTransport(
                 )
 
             }
-        requireSharedHttpClient()
+        requireSharedHttpClient(wifiRoute = registrationRoute)
             .execute(httpRequest = registrationRequest) { response ->
 
                 decodePeerResponse(
                     response = response,
                     targetPeer = targetPeer,
+                    isProxyProbe = false,
                 )
 
             }
@@ -218,16 +361,19 @@ internal class LocalSendHttpTransport(
      * 在 Ktor 请求作用域内读取响应，所有平台失败统一返回原始或新建的领域错误。
      *
      * @param ResponseValue 响应回调的结果类型，不限制其是否为另一个领域 Result。
+     * @param httpRoute 批次建立时固定的系统、直连或 VPN 本地代理路径。
      * @param httpRequest 已配置 URL、方法和正文的请求，正文可在执行时流式消费。
      * @param readResponse 响应有效期间执行的挂起回调，应在返回前读完所需正文，不向外转移响应流所有权。
      * @return Ok 携带回调结果；客户端关闭、网络请求或回调失败时为 Err，正文领域错误保持原对象。
      */
     suspend fun <ResponseValue> executePeerRequest(
+        httpRoute: LocalSendHttpRoute,
         httpRequest: HttpRequestBuilder,
         readResponse: suspend (HttpResponse) -> ResponseValue,
     ): Result<ResponseValue, TransferError> = catchingResult(mapError = ::createPeerRequestError) {
 
-        requireSharedHttpClient()
+        httpRequest.applyHttpRoute(httpRoute = httpRoute)
+        requireSharedHttpClient(wifiRoute = httpRoute.wifiRoute)
             .execute(
                 httpRequest = httpRequest,
                 readResponse = readResponse,
@@ -242,16 +388,19 @@ internal class LocalSendHttpTransport(
      * 请求成功但关闭失败时返回关闭错误，保证停止后的清理也有明确资源所有权。
      *
      * @param ResponseValue 清理响应回调的结果类型，成功值仅在临时客户端成功关闭后交给调用方。
+     * @param httpRoute 批次建立时固定的系统、直连或 VPN 本地代理路径。
      * @param httpRequest 已构造好的远端清理请求，由临时客户端单次执行。
      * @param readResponse 在请求作用域内检查并消费响应；异常会转为领域错误，之后仍尝试关闭客户端。
      * @return 请求和关闭均成功时为 Ok；请求失败为 Err 并附加关闭失败，只有关闭失败时返回该关闭 Err。
      */
     suspend fun <ResponseValue> executePeerCleanupRequest(
+        httpRoute: LocalSendHttpRoute,
         httpRequest: HttpRequestBuilder,
         readResponse: suspend (HttpResponse) -> ResponseValue,
     ): Result<ResponseValue, TransferError> = catchingResult(mapError = ::createPeerRequestError) {
 
-        KtorLocalSendClient()
+        httpRequest.applyHttpRoute(httpRoute = httpRoute)
+        KtorLocalSendClient(wifiRoute = httpRoute.wifiRoute)
             .use { temporaryHttpClient ->
 
                 temporaryHttpClient.execute(
@@ -260,6 +409,21 @@ internal class LocalSendHttpTransport(
                 )
 
             }
+
+    }
+
+    /** 仅当前请求携带代理连接工厂，上传与独立撤销都必须复核 Wi-Fi 代次。 */
+    private fun HttpRequestBuilder.applyHttpRoute(
+        httpRoute: LocalSendHttpRoute,
+    ) {
+
+        val proxyConnection = httpRoute.openProxyConnection ?: return
+        check(httpRoute.wifiRoute != null && httpRoute.wifiRoute === wifiRoute) {
+
+            "Wi-Fi 网络已变化，请重新选择设备"
+
+        }
+        attributes.put(vpnProxyConnectionKey, proxyConnection)
 
     }
 
@@ -308,6 +472,26 @@ internal class LocalSendHttpTransport(
     }
 
     /**
+     * 由发现会话在生命周期锁中串行更换直连链路，旧网络的请求随旧客户端一起取消。
+     *
+     * @param nextRoute 候选 Wi-Fi 链路，直连受限时仅供代理判断网段，断开后为 null。
+     */
+    fun updateWifiRoute(
+        nextRoute: LocalSendWifiRoute?,
+    ) {
+
+        if (nextRoute == wifiRoute) return
+        val previousClient = wifiHttpClient
+        wifiHttpClient = nextRoute?.let { route ->
+
+            KtorLocalSendClient(wifiRoute = route)
+
+        }
+        previousClient?.close()
+
+    }
+
+    /**
      * 在引擎生命周期锁内停止接入新请求，再取消在途请求并释放共享客户端。
      *
      * @return 客户端已关闭或未启动时为 Ok，平台释放失败时返回保留原始原因的领域错误。
@@ -327,7 +511,15 @@ internal class LocalSendHttpTransport(
             },
         ) {
 
-            clientToClose.close()
+            try {
+
+                updateWifiRoute(nextRoute = null)
+
+            } finally {
+
+                clientToClose.close()
+
+            }
 
         }
 
@@ -336,10 +528,20 @@ internal class LocalSendHttpTransport(
     /**
      * 读取当前监听周期的客户端，不允许迟到的发送任务重新开启连接。
      *
-     * @return 正在使用的 HTTP 客户端。监听结束后拒绝新请求。
+     * @param wifiRoute 发送或注册开始时选定的网络，旧网络消失后不跨网络重试。
+     * @return 正在使用的 HTTP 客户端。引擎关闭时由请求入口将异常转换为传输错误。
      */
-    private fun requireSharedHttpClient(): KtorLocalSendClient =
-        checkNotNull(value = sharedHttpClient) { "局域网连接已关闭" }
+    private fun requireSharedHttpClient(
+        wifiRoute: LocalSendWifiRoute?,
+    ): KtorLocalSendClient {
+
+        val defaultClient = checkNotNull(value = sharedHttpClient) { "局域网连接已关闭" }
+        if (wifiRoute == null) return defaultClient
+        val directClient = wifiHttpClient
+        check(directClient != null && directClient.wifiRoute === wifiRoute) { "Wi-Fi 网络已变化，请重新选择设备" }
+        return directClient
+
+    }
 
     // 请求失败映射
     /**
@@ -357,7 +559,7 @@ internal class LocalSendHttpTransport(
         )
 
     /**
-     * 为连接失败提供地址与端口排查提示。
+     * 区分普通连接失败与系统拒绝指定网络。只提供排查方向，不将超时一律归因于 VPN。
      *
      * @param cause 平台请求失败的原始原因，仅在领域错误中保留诊断细节。
      * @return 展示给手动连接或主动发送用户的提示。
@@ -366,9 +568,14 @@ internal class LocalSendHttpTransport(
         cause: Throwable,
     ): String = when {
 
+        wifiRoute != null && (cause is SocketException || cause is SecurityException) -> {
+
+            "无法通过 Wi-Fi 直连。请确认对方在线，且 VPN 和系统允许访问局域网。"
+
+        }
         cause is ConnectException -> {
 
-            "无法连接对方设备。请检查设备地址和端口。"
+            "无法连接对方设备。请检查设备地址、端口和 VPN 的局域网访问设置。"
 
         }
         else -> {

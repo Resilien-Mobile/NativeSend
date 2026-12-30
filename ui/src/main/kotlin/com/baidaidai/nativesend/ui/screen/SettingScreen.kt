@@ -47,6 +47,7 @@ fun SettingScreen(
                 nativeSendSettingScreenViewModel.showDialog(dialog = SettingScreenDialog.Port)
 
             },
+            onUpdateVpnBypassEnabled = nativeSendSettingScreenViewModel::updateVpnBypassEnabled,
             onReceiveEnabledChange = nativeSendSettingScreenViewModel::updateReceiveEnabled,
         )
 
