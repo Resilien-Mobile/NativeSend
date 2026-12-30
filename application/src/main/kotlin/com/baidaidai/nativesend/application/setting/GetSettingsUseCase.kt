@@ -14,9 +14,15 @@ class GetSettingsUseCase @Inject constructor(
 ) {
 
     /**
-     * 读取偏好流的当前首个配置快照。
+     * 等待本次订阅的首个配置，取得快照后结束收集。适合服务恢复时核对用户偏好。
+     * 需要持续响应变更时使用 [ObserveSettingsUseCase]。
      *
-     * @return 等待偏好流首次发出的配置快照；读取失败说明由仓储的独立错误事件流提供。
+     * ```kotlin
+     * val appSettings = getSettingsUseCase()
+     * ```
+     *
+     * @return 当前偏好快照。存储读取失败时可能取得默认配置，失败原因通过独立错误流上报。
+     * @throws kotlinx.coroutines.CancellationException 等待首次配置时调用协程被取消。
      */
     suspend operator fun invoke() = settingPreferencesRepository
         .observeSettings()

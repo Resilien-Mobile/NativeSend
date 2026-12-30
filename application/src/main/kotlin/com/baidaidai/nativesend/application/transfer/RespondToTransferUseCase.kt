@@ -13,10 +13,17 @@ class RespondToTransferUseCase @Inject constructor(
 ) {
 
     /**
-     * 将接收确认结果交给指定待审批会话，供接收方继续上传协商。
+     * 向当前请求提交整批接收决定。仅首次有效响应生效，超时、撤销或已响应的请求不会影响后续申请。
      *
-     * @param requestId 当前待审批接收会话标识，用于防止确认结果应用到其他请求。
-     * @param isAccepted 用户允许本次接收时为 true；false 会结束该请求的接收协商。
+     * ```kotlin
+     * respondToTransferUseCase(
+     *     requestId = incomingRequest.id,
+     *     isAccepted = false,
+     * )
+     * ```
+     *
+     * @param requestId 当前待审批接收请求的标识，来自面板或通知展示的同一份申请。
+     * @param isAccepted 确认接收时传 true，拒绝整批内容时传 false。
      */
     operator fun invoke(
         requestId: String,

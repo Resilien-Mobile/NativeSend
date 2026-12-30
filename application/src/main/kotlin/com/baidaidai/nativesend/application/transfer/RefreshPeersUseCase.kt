@@ -12,7 +12,14 @@ class RefreshPeersUseCase @Inject constructor(
     private val transferRuntimeCoordinator: TransferRuntimeCoordinator,
 ) {
 
-    /** 重新协调接收运行条件，并刷新附近设备发现结果。 */
+    /**
+     * 触发接收运行条件重算并请求刷新附近设备，返回时发现过程可能还在进行。
+     * 通过 [ObserveTransferStateUseCase] 观察最新设备列表，后台失败由运行时错误流上报。
+     *
+     * ```kotlin
+     * refreshPeersUseCase()
+     * ```
+     */
     operator fun invoke() = transferRuntimeCoordinator.refreshNearbyPeers()
 
 }

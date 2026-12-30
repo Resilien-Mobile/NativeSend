@@ -35,6 +35,9 @@ data class TransferRecord(
     val peerDeviceType: String = "",
 ) {
 
+    /** 本机收发批次标识，同批文件共享此值，供进度汇总和整批取消使用。 */
+    val sessionId: String = id.substringBefore(delimiter = ':')
+
     /** 返回界面展示的完成比例；零字节文件完成后显示为 100%。 */
     val progress: Float
         get() =

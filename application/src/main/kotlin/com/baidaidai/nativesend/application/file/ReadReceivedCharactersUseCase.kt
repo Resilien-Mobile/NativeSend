@@ -22,10 +22,15 @@ class ReadReceivedCharactersUseCase @Inject constructor(
     // 接收完成文字校验与读取
 
     /**
-     * 校验完成记录和声明大小后读取全文，未完成、非文字或超限内容不会进入剪贴板弹窗。
+     * 先检查接收状态、内容类型、保存位置和声明大小，再读取全文。失败时仍可通过原保存位置访问已接收文件。
      *
-     * @param receivedFileRecord 已接收文件记录，须为 Receive、Completed、text 类型且包含可读本机 URI。
-     * @return 不超过 256 KiB 的完整 UTF-8 原文；记录无效、声明超限、实际超限或读取失败时返回文件领域错误。
+     * ```kotlin
+     * val charactersResult = readReceivedCharactersUseCase(receivedFileRecord = receivedFile)
+     * ```
+     *
+     * @param receivedFileRecord 已保存的接收记录，必须为文本类型且具备可读的本机 URI。
+     * @return 不超过 256 KiB 的完整 UTF-8 原文。记录无效、声明或实际内容超限、读取失败时返回 [FileError]。
+     * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend operator fun invoke(
         receivedFileRecord: TransferRecord,

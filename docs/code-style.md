@@ -4,7 +4,7 @@ NativeSend 中的同一个概念使用统一、稳定的术语。本规范沿用
 
 ## 参数与排版
 
-调用项目自有的 Kotlin 函数、领域构造函数和 Compose 组件时，使用具名参数。方法声明的参数逐项换行，并保留末尾逗号；普通方法调用不强制逐参数换行，按长度和可读性决定。有助于阅读时，将最后一个 Lambda 放在括号外。
+默认使用具名参数，尤其是布尔值、同类型的多个参数和容易混淆的数值。声明有形参的方法时，在左括号后换行，每个形参独占一行，右括号另起一行。调用时根据可读性排版。明确表达间距等含义的基础组件允许使用位置参数，如 `VerticalSpacer(8.dp)`。
 
 ```kotlin
 SettingSwitch(
@@ -12,13 +12,13 @@ SettingSwitch(
     title = "允许接收文件",
     subtitle = receiveDescription,
     checked = appSettings.isReceiveEnabled,
-    onChange = settingScreenActions::updateReceiveEnabled,
+    onCheckedChange = nativeSendSettingScreenViewModel::updateReceiveEnabled,
 )
 ```
 
 Java API 不支持具名参数。函数类型变量的调用、运算符、可变参数，以及惯用的标准库、协程和 Flow 构建函数，也可以保留位置参数。不要为了排版修改协议字符串、序列化字段名或持久化的枚举值。
 
-类、方法、条件分支、循环和 Lambda 的花括号块内，首尾各留一个空行。Lambda 有显式参数时，参数和箭头保留在块头，空行放在箭头之后。链式调用每段单独一行，包括前一段以 Lambda 花括号结束的情况；不要写成 `.flatten().onErr`。普通属性访问、包路径和字符串内容不按链式调用拆分。
+非空方法体花括号内首尾各留一个真正的空行。空方法体、极简 Lambda 和紧凑表达式可以省略。多步链式调用每段单独一行，包括前一段以 Lambda 花括号结束的情况。
 
 ```kotlin
 return catchingResult(
@@ -42,7 +42,7 @@ Composable 函数使用 PascalCase 命名。通过转义使用的 `navigation.in
 
 顶层函数和属性，包括扩展声明，不使用 `internal`。类成员保留其职责所需的可见性；这条约定不改变类本身的可见性。
 
-表现层的参数和属性使用完整功能名称，例如 `nativeSendHomeScreenViewModel`、`nativeSendSettingScreenViewModel`、`homeScreenUiState`、`settingScreenUiState`、`homeScreenActions`、`settingScreenActions` 和 `appSettings`。不要在表现层 API 中缩写为 `viewModel`、`state`、`actions` 或 `settings`。每个 ViewModel 分别暴露其页面状态和 `uiEffects`，共享的表现层契约不混合无关功能的操作。
+表现层的参数和属性使用完整功能名称，例如 `nativeSendHomeScreenViewModel`、`nativeSendSettingScreenViewModel`、`selectedFiles`、`activeDialog` 和 `settingScreenPreferences`。在导航分支外取得共享 ViewModel，页面通过具名参数接收同一实例。纯组件只接收数据和回调。
 
 业务依赖的字段和构造参数使用具体领域与角色名称，例如 `fileGateway`、`transferGateway`、`notificationGateway`、`foregroundServiceGateway`、`settingPreferencesRepository` 和 `transferRuntimeCoordinator`，避免只写 `gateway`、`repository` 或 `runtime`。UseCase 依赖保留完整类型对应的名称及 `UseCase` 后缀，例如 `getSettingsUseCase`。存储、管理器和协程依赖也说明用途，例如 `preferencesDataStore`、`keyStore`、`notificationManager`、`applicationScope` 和 `ioDispatcher`。包名、导入路径及 SDK 定义的名称遵循原有 API，普通局部变量按实际语境命名。
 
@@ -58,9 +58,9 @@ ViewModel 的状态和事件声明集中在类的前部，再排列操作方法�
 
 ## 文件与类型
 
-每个 Kotlin 文件最多声明一个具名类型，文件名与该类型一致。类、接口、枚举、注解类和单例对象都遵守这条约定。不要使用 `TransferModels.kt` 一类文件集中放置多个模型；例如 `SharedFile`、`TransferRecord`、`TransferState` 分别放入同名文件。
+按业务职责组织文件。`SharedFile`、`TransferRecord` 等独立模型各自使用同名文件。只服务于特定 ViewModel 的 UiState 默认和该 ViewModel 放在同一文件。专属子 DTO 跟随主 DTO，跨接口复用时再单独提取。
 
-不在类、接口或对象中嵌套声明其他类型。接收会话、发送会话、请求快照、文件保存目标、平台回调和异常类型按各自职责拆成顶层类型，再通过构造参数建立协作关系。平台 API 需要的匿名实现也提取为有职责名称的独立类型。`companion object` 中的常量改为语义完整的顶层常量；纯函数和相关常量可以放在同职责文件中，不必为它们创建没有行为的类。
+独立类型采用顶层声明。接收会话、发送会话和文件保存目标按职责拆分，通过构造参数建立协作关系。独立 Compose 组件遵循下方的单组件文件规则。
 
 ## 方法说明与职责拆分
 
@@ -72,11 +72,13 @@ ViewModel 的状态和事件声明集中在类的前部，再排列操作方法�
 
 ## UI 组件
 
-页面通过 `ui.components` 中的可复用控件组合内容。跨功能复用的组件放入 `common` 或 `common.settings` 等职责明确的子包；只属于某个功能的组件保留在对应功能包。提取具有明确职责的重复布局和行为，显式传递状态和回调，避免没有实际作用的包装层。
+页面放在 `ui.screen`，通过参数接收 ViewModel，无需 Preview。独立纯组件放入 `ui.component`，公共组件放入 `common` 和 `common.settings`。每个组件使用同名文件，文件内只保留该组件和一个无参私有的 `组件名Preview`。可复用组件的 KDoc 须提供真实调用示例。`Modifier` 默认在声明时排第一，在调用时以具名参数放在最后且不加尾逗号。间距组件可将核心参数放在首位。
 
-UiState 只保留必要的布尔交互标志。数据和偏好直接暴露为流，按需使用 `stateIn`。领域错误不进入 UiState：沿用 RootLessStore 的 `MutableSharedFlow<NativeSendError?>` / `asSharedFlow`，由 ViewModel 发出错误，用户确认后通过 `clearError()` 发出 `null`。`NativeSendLayout` 分别使用 `LaunchedEffect` 主动收集两个 ViewModel 的错误事件，并统一展示必须通过按钮确认的全局弹窗。页面及页面弹窗组件不收集错误。可能失败的操作使用 Michael Bull 的 `Result<Value, Error>`，ViewModel 通过 `onOk` / `onErr` 处理结果；异常式 API 的适配放在平台边界，捕获的 `Throwable` 统一转换为对应的领域 Error 返回或上报。
+ViewModel 通过 Use Case 访问 Gateway。已有数据流直接暴露，需要共享时再使用 `stateIn`。UiState 只表达必要的临时交互，互斥弹窗优先使用可空枚举。两个 ViewModel 分别通过 `MutableSharedFlow<NativeSendError?>` 发出错误。`NativeSendLayout` 分别使用 `LaunchedEffect` 收集，统一展示须明确确认的弹窗，确认时只调用相应来源的 `clearError()`。
 
-异常边界优先复用 `catchingResult`，将 `Throwable` 转换为对应的领域 Error，并保留原始 `cause`。需要手写捕获来清理资源或生成协议响应时，每个 `try` 只使用一个 `catch (error: Throwable)`；捕获后直接构造领域 Error，不为 `CancellationException` 或 `Error` 增加重新抛出的特例。不要连续堆叠不同异常类型的 `catch`，也不要忽略失败的 Result。资源清理失败附加为原异常的 suppressed，继续向上保留完整原因。
+使用 Michael Bull 的 `Result<Value, Error>` 表达预期失败。在平台边界复用 `catchingResult` 处理可恢复异常，保留必要的诊断信息。协程取消与严重运行时错误继续传播。资源清理由 `use` 或 `finally` 保证。上游读取的瞬时 I/O 故障可在 `retryWhen` 中按退避策略重试。
+
+在 `Flow.catch` 或 `collect` 的错误处理中，已捕获的异常沿现有领域错误通道上报，禁止按异常类型筛选后重新抛出原异常。
 
 同步操作通过 Result 返回领域错误；异步设备发现、文件接收、设置读取等错误通过独立事件流交给运行时协调器，再由 ViewModel 发出。运行时错误队列保留界面订阅前的事件，ViewModel 的错误 SharedFlow 使用 `replay = 1` 保留尚未确认的错误，确认时发出 `null`；同一个同步失败不再重复发送后台事件。批量文件解析中的部分失败也保留领域 Error 对象，不提前转成字符串；传输记录可以保留单项错误说明，但全局错误不存入 TransferState。
 

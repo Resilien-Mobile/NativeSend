@@ -12,9 +12,16 @@ class ObserveRuntimeErrorUseCase @Inject constructor(
 ) {
 
     /**
-     * 观察待呈现的运行时领域错误，供设置 ViewModel 接入全局弹窗。
+     * 从进程内队列提取尚未处理的错误，供设置页的错误通道统一转发。只保留一个收集者，避免错误被分流。
      *
-     * @return 消费运行时领域错误队列的事件流；界面开始订阅前产生的错误会保留在队列中。
+     * ```kotlin
+     * observeRuntimeErrorUseCase()
+     *     .collect { error ->
+     *         reportError(error = error)
+     *     }
+     * ```
+     *
+     * @return 每个错误只投递一次的事件流，订阅前产生的错误在当前进程内排队等待消费。
      */
     operator fun invoke() = transferRuntimeCoordinator.runtimeErrorEvents
 

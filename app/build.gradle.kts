@@ -24,9 +24,30 @@ android {
         versionName = "1.0"
 
     }
+    // 本地签名材料由项目维护者保管，其他工作区没有密钥时仍可构建 Debug。
+    val releaseKeyStore = rootProject.file("NativeSend.jks")
+    val releasePasswordFile = rootProject.file("key.txt")
+    if (releaseKeyStore.isFile && releasePasswordFile.isFile) {
+
+        signingConfigs.create("nativeSendRelease") {
+
+            val releasePassword = releasePasswordFile
+                .readText()
+                .trim()
+            storeFile = releaseKeyStore
+            storePassword = releasePassword
+            keyAlias = "NativeSend"
+            keyPassword = releasePassword
+
+        }
+
+    }
+
     buildTypes {
 
         release {
+
+            signingConfig = signingConfigs.findByName("nativeSendRelease")
 
             optimization {
 
@@ -50,13 +71,14 @@ android {
     }
     packaging {
 
+        resources.merges += "META-INF/io.netty.versions.properties"
+
         resources.excludes += setOf(
             "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
             "META-INF/DEPENDENCIES",
             "META-INF/INDEX.LIST",
             "META-INF/services/reactor.blockhound.integration.BlockHoundIntegration",
         )
-        resources.merges += "META-INF/io.netty.versions.properties"
 
     }
 
@@ -65,6 +87,7 @@ android {
 dependencies {
 
     implementation(project(":application"))
+    implementation(project(":data"))
     implementation(project(":core"))
     implementation(project(":ui"))
     implementation(project(":service"))

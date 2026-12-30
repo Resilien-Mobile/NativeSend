@@ -12,9 +12,13 @@ class SyncForegroundServiceStateUseCase @Inject constructor(
 ) {
 
     /**
-     * 同步 Android 服务实际启动或停止结果，驱动接收监听器生命周期。
+     * 在服务实际进入前台或销毁时更新运行状态。该状态参与监听策略和后台审批通知的判断，不会改写用户偏好。
      *
-     * @param isRunning Android 服务已经成功进入前台时为 true，服务销毁后为 false；此值不代表用户启用偏好。
+     * ```kotlin
+     * syncForegroundServiceStateUseCase(isRunning = true)
+     * ```
+     *
+     * @param isRunning 成功注册前台通知后传 true，服务销毁时传 false。
      */
     operator fun invoke(
         isRunning: Boolean

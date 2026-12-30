@@ -13,9 +13,15 @@ class ObserveForegroundReceivedFilesUseCase @Inject constructor(
 ) {
 
     /**
-     * 提供前台完成接收的实时事件，不重放后台收到或过去已经处理的文件。
+     * 观察运行时在界面可见时分发的文件保存事件。只有订阅期间的新事件会送达。
+     * 此流与接收完成通知共用运行时的分发结果，取消订阅不会影响系统通知。
      *
-     * @return 仅在界面可见时发布且已经提交保存的接收记录广播流。
+     * ```kotlin
+     * val receivedTexts = observeForegroundReceivedFilesUseCase()
+     *     .filter { record -> record.mimeType.startsWith(prefix = "text/", ignoreCase = true) }
+     * ```
+     *
+     * @return 已提交保存的接收记录广播流，不重放订阅前或后台接收的记录。
      */
     operator fun invoke() = transferRuntimeCoordinator.foregroundReceivedFiles
 
