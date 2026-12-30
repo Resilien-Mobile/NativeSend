@@ -3,52 +3,39 @@ package com.baidaidai.nativesend.ui.model
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.baidaidai.nativesend.application.notification.CanPostReceiveNotificationsUseCase
-import com.baidaidai.nativesend.application.runtime.HasNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.runtime.ObserveForegroundServiceStateUseCase
 import com.baidaidai.nativesend.application.runtime.ObserveRuntimeErrorUseCase
 import com.baidaidai.nativesend.application.setting.ObserveSettingsUseCase
 import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledUseCase
 import com.baidaidai.nativesend.application.setting.SyncSettingsUseCase
-import com.baidaidai.nativesend.application.transfer.ObserveTransferStateUseCase
 import com.baidaidai.nativesend.domain.error.NativeSendError
-import com.baidaidai.nativesend.domain.notification.error.NotificationError
 import com.baidaidai.nativesend.domain.setting.error.SettingError
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
-import com.baidaidai.nativesend.domain.transfer.model.TransferStatus
-import com.baidaidai.nativesend.ui.uistate.SettingScreenActions
 import com.baidaidai.nativesend.ui.uistate.SettingScreenDialog
 import com.baidaidai.nativesend.ui.uistate.SettingScreenUiEffect
-import com.baidaidai.nativesend.ui.uistate.SettingScreenUiState
-import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
  * 观察并同步设置偏好，协调系统授权回流和前台接收开关，独立发布设置与运行时错误。
  *
- * @param observeSettingsUseCase 提供持久化偏好流，用于设置页面 StateFlow 及任务隐藏开关的真实偏好订阅。
+ * @param observeSettingsUseCase 提供持久化偏好流，页面与最近任务可见性共享同一份真实快照。
  * @param observeForegroundServiceStateUseCase 提供前台接收服务实际运行状态，与启用偏好分开展示。
  * @param observeRuntimeErrorUseCase 提供服务运行时错误，初始化后转发到设置页面的独立错误流。
  * @property syncSettingsUseCase 在最新偏好上执行原子变换、校验并持久化。
  * @property setForegroundServiceEnabledUseCase 协调前台接收开关的偏好保存与服务运行。
- * @property observeTransferStateUseCase 检查是否存在活动传输，防止此时变更监听端口。
- * @property hasNetworkPermissionUseCase 授权回流后重新检查本地网络权限，避免无授权启用服务。
  * @property canPostReceiveNotificationsUseCase 检查应用与接收频道是否允许通知，并返回真实平台失败。
  */
 @HiltViewModel
@@ -60,34 +47,22 @@ class NativeSendSettingScreenViewModel @Inject constructor(
     // 偏好与前台服务控制
     private val syncSettingsUseCase: SyncSettingsUseCase,
     private val setForegroundServiceEnabledUseCase: SetForegroundServiceEnabledUseCase,
-    // 传输与权限检查
-    private val observeTransferStateUseCase: ObserveTransferStateUseCase,
-    private val hasNetworkPermissionUseCase: HasNetworkPermissionUseCase,
+    // 通知授权
     private val canPostReceiveNotificationsUseCase: CanPostReceiveNotificationsUseCase,
-) : ViewModel(),
-    SettingScreenActions {
+) : ViewModel() {
 
-    // 页面交互状态
-    private val mutableSettingScreenUiState = MutableStateFlow(value = SettingScreenUiState())
-    val settingScreenUiState = mutableSettingScreenUiState.asStateFlow()
+    // 设置页只需记录一个互斥弹窗，不复制偏好或服务状态
+    private val mutableActiveDialog = MutableStateFlow<SettingScreenDialog?>(value = null)
+    val activeDialog = mutableActiveDialog.asStateFlow()
 
     // 偏好数据与前台服务状态
-    val settingScreenPreferences: StateFlow<AppSettings> = observeSettingsUseCase()
+    val settingScreenPreferences: StateFlow<AppSettings?> = observeSettingsUseCase()
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1_000),
-            initialValue = AppSettings(),
+            started = SharingStarted.Eagerly,
+            initialValue = null,
         )
     val isForegroundServiceRunning: StateFlow<Boolean> = observeForegroundServiceStateUseCase()
-
-    // 任务可见性直接读取实际偏好，避免页面占位默认值短暂取消已保存的隐藏状态
-    val hiddenFromRecentsPreference: Flow<Boolean> = observeSettingsUseCase()
-        .map { appSettings ->
-
-            appSettings.isHiddenFromRecents
-
-        }
-        .distinctUntilChanged()
 
     // 独立错误事件
     private val mutableSettingScreenError = MutableSharedFlow<NativeSendError?>(replay = 1)
@@ -119,7 +94,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param alias 期望显示给附近设备的名称；保存用例会去除首尾空白并限制为 40 字符，空白输入保留原名称。
      */
-    override fun updateAlias(
+    fun updateAlias(
         alias: String
     ) =
         syncSettingPreferences { currentPreferences ->
@@ -129,45 +104,15 @@ class NativeSendSettingScreenViewModel @Inject constructor(
         }
 
     /**
-     * 校验端口范围并阻止活动传输期间的端口切换，通过后同步监听端口偏好。
+     * 提交监听端口变更，范围和活动传输限制由设置用例统一检查。
      *
-     * @param port 期望监听端口，必须在 1024–65535 之间；存在等待或传输中的记录时拒绝修改。
+     * @param port 用户确认的本机监听端口。
      */
-    override fun updatePort(
-        port: Int
-    ) {
+    fun updatePort(
+        port: Int,
+    ) = syncSettingPreferences { currentPreferences ->
 
-        if (port !in 1024..65535) {
-
-            showError(
-                title = "无法修改端口",
-                message = "端口范围为 1024–65535",
-            )
-            return
-
-        }
-        if (observeTransferStateUseCase()
-                .value
-                .transfers
-                .any {
-
-                    it.status == TransferStatus.Waiting || it.status == TransferStatus.Transferring
-
-                }
-        ) {
-
-            showError(
-                title = "无法修改端口",
-                message = "请等待传输完成后再修改端口",
-            )
-            return
-
-        }
-        syncSettingPreferences {
-
-            it.copy(port = port)
-
-        }
+        currentPreferences.copy(port = port)
 
     }
 
@@ -176,14 +121,11 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param isReceiveEnabled 是否允许接收；传 false 时同时保存关闭前台接收服务的偏好。
      */
-    override fun updateReceiveEnabled(
+    fun updateReceiveEnabled(
         isReceiveEnabled: Boolean
     ) = syncSettingPreferences {
 
-        it.copy(
-            isReceiveEnabled = isReceiveEnabled,
-            isForegroundServiceEnabled = it.isForegroundServiceEnabled && isReceiveEnabled,
-        )
+        it.copy(isReceiveEnabled = isReceiveEnabled)
 
     }
 
@@ -192,7 +134,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param isAutoSaveEnabled 是否跳过逐次确认直接保存；前台接收服务开关不改变此偏好。
      */
-    override fun updateAutoSave(
+    fun updateAutoSave(
         isAutoSaveEnabled: Boolean
     ) =
         syncSettingPreferences { currentPreferences ->
@@ -206,7 +148,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param isKeepScreenOnEnabled 是否在界面打开时保持屏幕常亮，窗口标记由根布局随后同步。
      */
-    override fun updateKeepScreenOn(
+    fun updateKeepScreenOn(
         isKeepScreenOnEnabled: Boolean
     ) =
         syncSettingPreferences { currentPreferences ->
@@ -221,7 +163,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param isForegroundServiceEnabled 传 true 时先请求缺少的网络与通知权限，回流确认网络可用后启用，通知拒绝不阻止启动；传 false 时直接停用。
      */
-    override fun updateForegroundServiceEnabled(
+    fun updateForegroundServiceEnabled(
         isForegroundServiceEnabled: Boolean
     ) {
 
@@ -242,7 +184,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param isHiddenFromRecents 是否隐藏最近任务卡片；只修改该偏好，不启停接收服务或调整自动保存。
      */
-    override fun updateHiddenFromRecents(
+    fun updateHiddenFromRecents(
         isHiddenFromRecents: Boolean,
     ) =
         syncSettingPreferences { currentPreferences ->
@@ -256,7 +198,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
      *
      * @param isReceiveNotificationEnabled 传 true 时先检查系统与频道通知授权，具备条件后保存；传 false 时直接关闭接收完成通知。
      */
-    override fun updateReceiveNotificationsEnabled(
+    fun updateReceiveNotificationsEnabled(
         isReceiveNotificationEnabled: Boolean
     ) {
 
@@ -278,7 +220,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
 
     // 目录选择与授权回流
     /** 请求系统目录选择器，用于指定收到文件后的保存位置。 */
-    override fun chooseReceiveDirectory() = publishSettingScreenUiEffect(effect = SettingScreenUiEffect.PickDirectory)
+    fun chooseReceiveDirectory() = publishSettingScreenUiEffect(effect = SettingScreenUiEffect.PickDirectory)
 
     /**
      * 保存已取得持久读写授权的目录 URI，授权获取由根布局完成。
@@ -293,98 +235,66 @@ class NativeSendSettingScreenViewModel @Inject constructor(
 
     }
 
-    /** 重新确认本地网络权限后启用前台接收，缺少授权时保持关闭并报告原因。 */
-    fun enableForegroundServiceAfterPermission() {
-
-        if (!hasNetworkPermissionUseCase()) {
-
-            showError(
-                title = "无法开启前台接收服务",
-                message = "需要本地网络权限才能开启前台接收服务",
-            )
-            return
-
-        }
-        syncForegroundServiceEnabled(isEnabled = true)
-
-    }
+    /** 授权流程结束后请求启用服务，设置用例会在持久化之前检查实际授权。 */
+    fun enableForegroundServiceAfterPermission() = syncForegroundServiceEnabled(isEnabled = true)
 
     /**
-     * 查询应用与频道通知能力；真实平台失败原样发布，不伪装成用户未授权。
+     * 仅在应用和接收频道均允许通知时保存开关。系统查询失败通过独立错误流报告。
      *
-     * @return 查询成功时返回应用与接收频道是否都允许通知；查询失败返回通知领域错误，并在页面作用域异步发布到错误流。
+     * @param onPermissionUnavailable 首次检查未授权时由布局引导用户进入系统设置。
+     * 从系统设置返回后省略此回调，仍未授权则提示原因，避免重复打开系统设置。
      */
-    fun canPostReceiveNotifications(): Result<Boolean, NotificationError> =
+    fun enableReceiveNotificationsAfterPermission(
+        onPermissionUnavailable: (() -> Unit)? = null,
+    ) {
+
         canPostReceiveNotificationsUseCase()
-            .onErr { error ->
-
-                viewModelScope.launch {
-
-                    mutableSettingScreenError.emit(value = error)
-
-                }
-
-            }
-
-    /** 仅在应用与接收频道均允许通知时保存启用状态，否则说明缺少的授权。 */
-    fun enableReceiveNotificationsAfterPermission() {
-
-        canPostReceiveNotifications()
             .onOk { canPostReceiveNotifications ->
 
-                if (!canPostReceiveNotifications) {
+                if (canPostReceiveNotifications) {
+
+                    syncSettingPreferences { currentPreferences ->
+
+                        currentPreferences.copy(isReceiveNotificationEnabled = true)
+
+                    }
+
+                } else if (onPermissionUnavailable != null) {
+
+                    onPermissionUnavailable()
+
+                } else {
 
                     showError(
                         title = "通知权限未开启",
                         message = "请在系统设置中允许通知；接收完成通知保持关闭",
                     )
-                    return@onOk
-
-                }
-                syncSettingPreferences {
-
-                    it.copy(isReceiveNotificationEnabled = true)
 
                 }
 
             }
+            .onErr(::reportError)
 
     }
 
     // 页面弹窗控制
     /**
-     * 仅切换当前页面对应的弹窗标记，保持互斥显示。
+     * 打开指定弹窗，同时替换当前页面先前的输入弹窗。
      *
-     * @param dialog 用户请求打开的页面输入弹窗类型；对应标记设为 true，其余输入弹窗标记清空。
+     * @param dialog 用户请求的弹窗类型。
      */
-    override fun showDialog(
-        dialog: SettingScreenDialog
+    fun showDialog(
+        dialog: SettingScreenDialog,
     ) {
 
-        mutableSettingScreenUiState.update {
-
-            it.copy(
-                isAliasDialogVisible = dialog == SettingScreenDialog.Alias,
-                isPortDialogVisible = dialog == SettingScreenDialog.Port,
-                isAboutDialogVisible = dialog == SettingScreenDialog.About,
-            )
-
-        }
+        mutableActiveDialog.value = dialog
 
     }
 
-    /** 清除当前页面的输入弹窗标记，不影响独立的全局错误确认。 */
-    override fun dismissDialog() {
+    /** 关闭当前页面的弹窗，保留独立的全局错误确认。 */
+    fun dismissDialog() {
 
-        mutableSettingScreenUiState.update {
-
-            it.copy(
-                isAliasDialogVisible = false,
-                isPortDialogVisible = false,
-                isAboutDialogVisible = false,
-            )
-
-        }
+        mutableActiveDialog.value = null
 
     }
 
@@ -429,7 +339,7 @@ class NativeSendSettingScreenViewModel @Inject constructor(
     }
 
     /** 在用户确认后向页面错误流发送 null，清除根布局持有的错误。 */
-    override fun clearError() {
+    fun clearError() {
 
         viewModelScope.publishScreenError(
             screenErrorEvents = mutableSettingScreenError,

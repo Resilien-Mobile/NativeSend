@@ -6,10 +6,6 @@ import android.content.Intent
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.baidaidai.nativesend.core.result.catchingResult
@@ -17,6 +13,8 @@ import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.ui.model.NativeSendSettingScreenViewModel
 import com.github.michaelbull.result.Result
 import com.github.michaelbull.result.onErr
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.mapNotNull
 
 /**
  * 同步当前宿主任务在最近任务列表中的可见性，返回应用时重新应用真实持久化偏好。
@@ -30,52 +28,38 @@ fun NativeSendTaskVisibilityEffects(
     hostActivity: Activity,
 ) {
 
-    // 只记住已读取的真实偏好，首次读取前不使用 false 覆盖系统任务状态
-    var latestTaskVisibilityPreference by remember(nativeSendSettingScreenViewModel) {
+    val settingScreenPreferences = nativeSendSettingScreenViewModel.settingScreenPreferences
 
-        mutableStateOf<Boolean?>(value = null)
-
-    }
-
-    // 偏好落盘即同步，离开页面期间完成的保存也能应用到仍存在的任务
+    // 只在库中已有真实快照时同步任务，后台完成的写入不依赖界面重新进入 STARTED。
     LaunchedEffect(
-        key1 = nativeSendSettingScreenViewModel,
+        key1 = settingScreenPreferences,
         key2 = hostActivity,
     ) {
 
-        nativeSendSettingScreenViewModel.hiddenFromRecentsPreference.collect { isHiddenFromRecents ->
+        settingScreenPreferences
+            .mapNotNull { appSettings -> appSettings?.isHiddenFromRecents }
+            .distinctUntilChanged()
+            .collect { isHiddenFromRecents ->
 
-            latestTaskVisibilityPreference = isHiddenFromRecents
-            syncHostTaskVisibility(
-                hostActivity = hostActivity,
-                isHiddenFromRecents = isHiddenFromRecents,
-            )
-                .onErr { runtimeError ->
+                syncHostTaskVisibility(
+                    hostActivity = hostActivity,
+                    isHiddenFromRecents = isHiddenFromRecents,
+                )
+                    .onErr(nativeSendSettingScreenViewModel::reportError)
 
-                    nativeSendSettingScreenViewModel.reportError(error = runtimeError)
-
-                }
-
-        }
+            }
 
     }
 
-    // 恢复、新启动或系统选择器回流后重新核对任务标记；后台时不撤销隐藏
+    // 返回前台时重读同一份状态，无需在 Compose 再保存偏好副本。
     LifecycleEventEffect(event = Lifecycle.Event.ON_RESUME) {
 
-        latestTaskVisibilityPreference?.let { isHiddenFromRecents ->
-
-            syncHostTaskVisibility(
-                hostActivity = hostActivity,
-                isHiddenFromRecents = isHiddenFromRecents,
-            )
-                .onErr { runtimeError ->
-
-                    nativeSendSettingScreenViewModel.reportError(error = runtimeError)
-
-                }
-
-        }
+        val appSettings = settingScreenPreferences.value ?: return@LifecycleEventEffect
+        syncHostTaskVisibility(
+            hostActivity = hostActivity,
+            isHiddenFromRecents = appSettings.isHiddenFromRecents,
+        )
+            .onErr(nativeSendSettingScreenViewModel::reportError)
 
     }
 
