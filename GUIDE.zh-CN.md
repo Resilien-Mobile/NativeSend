@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 通过 UDP 组播自动发现设备。开启「绕过 VPN」后可通过 VPN 本机代理补充发现，也可输入 IP 地址及端口手动连接。
+- 通过 UDP 组播和 HTTP 注册自动互相发现。普通 Wi-Fi 使用系统路由，开启「绕过 VPN」后可通过 VPN 的本机代理补充发现。
 - 中控的横向轮播提供文件、照片与视频、文字、剪贴板四个入口，也支持 Android 分享菜单。
 - 点击剪贴板时读取一次，文字、链接和可读取的本机文件或图片加入待发送清单。选定设备后仍需确认发送。
 - 默认在接收前逐次确认；可显式开启“自动保存文件”，直接接收并保存到指定目录。
@@ -55,6 +55,22 @@ python3 tools/verify_release.py
 
 默认目录在 Android 10+ 使用 MediaStore Downloads，无需广泛存储权限；Android 9 使用应用外部文件目录。使用自定义目录时由系统 Storage Access Framework 授予目录访问权。
 
+### 双向发现回归
+
+运行 `./gradlew :data:testDebugUnitTest` 可离线验证协议字段、双向注册、空列表重试、网络切换及取消。需要验证系统实际选路时，在同一 Wi-Fi 上打开手机的 NativeSend 和 Mac 的 LocalSend，关闭 Mac 端加密，确保 Mac 监听默认端口。以下示例使用手机监听端口 `53318`，请按当前设置替换端口和 Mac 昵称。
+
+```bash
+./gradlew :data:assembleDebugAndroidTest
+adb install -r -t data/build/outputs/apk/androidTest/debug/data-debug-androidTest.apk
+# Android 17 及以上需为独立测试包授权局域网访问。
+adb shell pm grant com.baidaidai.nativesend.data.test android.permission.ACCESS_LOCAL_NETWORK
+adb shell "am instrument -w -e peerAlias 'My Mac' -e phonePort 53318 -e discoveryPath system com.baidaidai.nativesend.data.test/androidx.test.runner.AndroidJUnitRunner"
+```
+
+在关闭 VPN 时运行 `system`。切到规则模式、确认本机代理已就绪且系统已屏蔽未使用 VPN 的连接后，将最后一条命令的 `system` 改成 `proxy` 再运行。测试读取本机正在运行的 NativeSend 的公开身份，自动发现指定昵称的对端，再验证对端的注册回执与发现结果一致。缺少参数时跳过，不修改系统 VPN 配置，也不传输文件。测试结束后可用 `adb uninstall com.baidaidai.nativesend.data.test` 移除测试包。
+
+完整回归还需分别查看双方的设备列表，再从每一端主动发起一次文件传输，逐字节比对收发文件。请单独记录每个方向的结果。注册回执仅能确认对端响应了手机发出的请求，无法证明对端能主动连回手机。测试后恢复原有的 VPN、系统和应用设置。
+
 ## 绕过 VPN
 
 如果开启 VPN 后发现不到设备，或能看到设备却发不出文件，可在「设置 → 设备与网络」打开「绕过 VPN」，再回到中控刷新。开关默认关闭，传输或等待接收确认时不能切换。
@@ -70,15 +86,21 @@ python3 tools/verify_release.py
 
 DNS 检测使用手机当前的系统解析器查询 `www.baidu.com`，不会打开网页。只要有一个 IPv4 结果属于 `198.18.0.0/15`（含 `198.18.*.*` 和 `198.19.*.*`）即视为命中。查询最多等待 2.5 秒，切网后丢弃旧结果。Android 9 使用系统主机名解析，可能返回缓存结果。
 
-发现设备仍使用 Wi-Fi 组播。手动连接请使用对方的局域网 IPv4 地址。主机名、其他网段以及没有可用 Wi-Fi 时沿用系统路由。应用不会断开 VPN 或修改系统设置。
+应用优先使用 Wi-Fi 组播，收不到公告时还会尝试 HTTP 发现。手动连接请使用对方的局域网 IPv4 地址。主机名、其他网段以及没有可用 Wi-Fi 时沿用系统路由。应用不会断开 VPN 或修改系统设置。
 
 使用 FlClash 等客户端时，请选择规则模式并允许局域网直连。系统可以保留「阻止未使用 VPN 的连接」。直连受限时，NativeSend 可将同一私网内的设备请求交给活动 VPN 声明的本机 HTTP 代理，即使系统代理排除列表包含该网段。仅支持静态回环代理，不猜测端口，也不会把组播交给 HTTP 代理。
 
-规则模式下无需预先填写 Mac 的 IP。启动、切换 Wi-Fi 或点「刷新」时，应用先等候组播回应，再通过本地代理查询当前私网中的 LocalSend 服务。查询仅访问默认端口 `53317` 的 `GET /api/localsend/v2/info`，最多覆盖手机所在的 `/24`，不发送本机资料或文件清单。定时公告只复核即将过期的已知设备。自定义端口仍可通过组播或手动连接发现。
+普通 Wi-Fi 和 VPN 规则模式下均无需预填 Mac 的 IP。启动、切换网络或点「刷新」时，应用先等候组播回应，再在当前 Wi-Fi 私有子网内查询默认端口 `53317` 的 `GET /api/localsend/v2/info`，最多覆盖手机所在的 `/24`。普通 Wi-Fi 无需开启「绕过 VPN」。
 
-应用根据当前代理端点的实际连通性选择路径。发送前先用无正文的 `GET /info` 核对目标地址、端口和已知设备标识。核对失败会终止本次操作。手动输入新地址时只获取设备信息，后续发送会再次核对。标识用于比对设备，无法验证对端身份。
+如果列表仍为空，应用会在首个 30 秒公告周期补查一次，之后每 3 分钟再尝试。也可以点「刷新」立即重新核验已发现的设备并补发注册。
+
+只有响应符合 LocalSend v2、支持 HTTP 且地址、端口和已知设备标识匹配时，才通过同一路径向对方发送 `POST /register`，告知本机昵称、型号、安装标识和实际监听端口。发现过程不会发送文件清单、文件内容或 PIN。若对方只监听自定义端口，可通过组播、对方主动注册或手动连接发现。
+
+应用根据当前代理端点的实际连通性选择路径。发送前先用无正文的 `GET /info` 核对目标地址、端口和已知设备标识。核对失败会终止本次操作。手动通过代理连接时只获取设备信息，后续发送会再次核对。标识用于比对设备，无法验证对端身份。
 
 如果 Android 拒绝为组播指定 Wi-Fi，NativeSend 会在同一网卡上按系统路由继续收发发现消息。附近设备可见只说明发现消息能够到达，实际发文件还需要对方的 HTTP 端口可访问。文件和上传令牌不会自动换一条网络重发。
+
+系统屏蔽未使用 VPN 的连接时，手机可以通过 VPN 的本机代理主动发现、注册和发送。Mac 能识别手机也不代表能主动连回手机的监听端口。若反向发起连接超时，请检查 VPN 是否允许来自局域网的入站连接。
 
 直连流量不经过 VPN，代理路径由 VPN 客户端按自身规则处理。当前版本使用 HTTP 明文，代理可以读取传输内容，仅在可信网络和可信代理中使用。若未提供可用代理且系统启用了[阻止未使用 VPN 的连接](https://developer.android.com/develop/connectivity/vpn#blocked-connections)，直连仍可能被拒绝。
 
