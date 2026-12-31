@@ -23,11 +23,11 @@ internal class LocalSendVpnProxyAdapter @Inject constructor(
 
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
 
-    /** 只有当前默认 VPN 提供可用的本机代理时，才为局域网发现准备候选地址。 */
-    fun hasLocalProxy(): Boolean {
+    /** 返回当前默认 VPN 的本地代理快照，用于在代理晚于网络就绪时重新发现。 */
+    fun getLocalProxy(): Proxy? {
 
-        val vpnNetwork = connectivityManager.activeNetwork ?: return false
-        return resolveLoopbackProxy(vpnNetwork = vpnNetwork) != null
+        val vpnNetwork = connectivityManager.activeNetwork ?: return null
+        return resolveLoopbackProxy(vpnNetwork = vpnNetwork)
 
     }
 

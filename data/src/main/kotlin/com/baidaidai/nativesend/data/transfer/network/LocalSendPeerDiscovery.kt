@@ -9,6 +9,7 @@ import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
+import com.github.michaelbull.result.andThen
 import com.github.michaelbull.result.flatten
 import com.github.michaelbull.result.getOrElse
 import com.github.michaelbull.result.map
@@ -29,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -68,6 +70,7 @@ internal class LocalSendPeerDiscovery(
     private var wifiMulticastLock: WifiManager.MulticastLock? = null
     private var periodicAnnouncementJob: Job? = null
     private var httpDiscoveryJob: Job? = null
+    private var activeDiscoveryNetwork: LocalSendDiscoveryNetwork? = null
 
     // 发现启动、停止与主动刷新
     /**
@@ -144,6 +147,7 @@ internal class LocalSendPeerDiscovery(
                 periodicAnnouncementJob = null
                 httpDiscoveryJob?.cancel()
                 httpDiscoveryJob = null
+                activeDiscoveryNetwork = null
                 discoverySessionJob?.cancel()
                 discoverySessionJob = null
                 discoveryCoroutineScope = null
@@ -211,11 +215,12 @@ internal class LocalSendPeerDiscovery(
                 networkAdapter
                     .observeRoutes(isVpnBypassEnabled = isVpnBypassEnabled)
                     .debounce(timeoutMillis = 400)
-                    .collect { wifiRoute ->
+                    .distinctUntilChanged()
+                    .collect { discoveryNetwork ->
 
                         rebuildDiscoveryForCurrentNetwork(
                             expectedDiscoverySession = expectedDiscoverySession,
-                            wifiRoute = wifiRoute,
+                            discoveryNetwork = discoveryNetwork,
                         )
 
                     }
@@ -225,7 +230,7 @@ internal class LocalSendPeerDiscovery(
 
                     rebuildDiscoveryForCurrentNetwork(
                         expectedDiscoverySession = expectedDiscoverySession,
-                        wifiRoute = null,
+                        discoveryNetwork = null,
                     )
                     if (expectedDiscoverySession.isActive) {
 
@@ -242,12 +247,12 @@ internal class LocalSendPeerDiscovery(
     /**
      * 地址查询完成后确认发现会话仍属于预期代次，再清除旧设备并重建组播接口。
      *
-     * @param wifiRoute 最新可用的直连链路，null 表示沿用系统路由。
+     * @param discoveryNetwork 本次发现可使用的 Wi-Fi 网段与请求路径。网络监听失败时仅保留系统组播。
      * @param expectedDiscoverySession 安排重建时的会话标识；地址查询后再次校验，防止已停止任务清空新设备或重建新一轮资源。
      */
     private fun rebuildDiscoveryForCurrentNetwork(
         expectedDiscoverySession: Job,
-        wifiRoute: LocalSendWifiRoute?,
+        discoveryNetwork: LocalSendDiscoveryNetwork?,
     ) {
 
         catchingResult(
@@ -261,7 +266,9 @@ internal class LocalSendPeerDiscovery(
             },
         ) {
 
-            val currentIpAddress = networkAddressResolver.resolveLocalIpAddress(wifiRoute = wifiRoute)
+            val currentIpAddress = networkAddressResolver.resolveLocalIpAddress(
+                wifiRoute = discoveryNetwork?.boundWifiRoute,
+            )
             synchronized(discoveryLifecycleLock) {
 
                 if (discoverySessionJob !== expectedDiscoverySession || !expectedDiscoverySession.isActive) return@synchronized null
@@ -270,8 +277,21 @@ internal class LocalSendPeerDiscovery(
                 httpDiscoveryJob?.cancel()
                 httpDiscoveryJob = null
                 releaseMulticastResources()
-                httpTransport.updateWifiRoute(nextRoute = wifiRoute)
-                transferStateStore.clearDiscoveredPeers(localIpAddress = currentIpAddress)
+                val previousNetwork = activeDiscoveryNetwork
+                activeDiscoveryNetwork = httpTransport.updateDiscoveryNetwork(network = discoveryNetwork)
+
+                // HTTP 监听器先启动，首次网络回调不能抹去已经收到的注册。仅在实际换网时清表。
+                val hasNetworkChanged = previousNetwork?.localNetwork != discoveryNetwork?.localNetwork ||
+                    transferStateStore.transferState.value.localIp != currentIpAddress
+                if (previousNetwork != null && hasNetworkChanged) {
+
+                    transferStateStore.clearDiscoveredPeers(localIpAddress = currentIpAddress)
+
+                } else {
+
+                    transferStateStore.refreshDiscoveredPeers(localIpAddress = currentIpAddress)
+
+                }
                 startMulticastReception(discoveryScope = activeDiscoveryScope)
                 activeDiscoveryGeneration
 
@@ -634,9 +654,23 @@ internal class LocalSendPeerDiscovery(
     ) {
 
         val activeDiscoveryScope = discoveryCoroutineScope ?: return
+        val discoveryNetwork = activeDiscoveryNetwork
         activeDiscoveryScope.launch(context = Dispatchers.IO) {
 
-            val registrationResult = httpTransport.registerPeerWithDeviceInfo(targetPeer = discoveredPeer)
+            val registrationResult = httpTransport
+                .resolveHttpRoute(targetPeer = discoveredPeer)
+                .andThen { route ->
+
+                    if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return@launch
+                    if (discoveryNetwork?.wifiRoute != null &&
+                        !networkAdapter.isCurrentNetwork(discoveryNetwork = discoveryNetwork)
+                    ) return@launch
+                    httpTransport.registerPeerWithDeviceInfo(
+                        targetPeer = discoveredPeer,
+                        registrationRoute = route,
+                    )
+
+                }
             synchronized(discoveryLifecycleLock) {
 
                 if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return@synchronized
@@ -675,10 +709,22 @@ internal class LocalSendPeerDiscovery(
     ): Job =
         discoveryScope.launch(context = Dispatchers.IO) {
 
+            var consecutiveEmptyRounds = 0
             while (isActive) {
 
                 delay(timeMillis = LOCAL_SEND_DISCOVERY_INTERVAL_MILLIS)
-                refreshPeerAddressesAndAnnounce(shouldFindNewPeers = false)
+                consecutiveEmptyRounds = if (transferStateStore.transferState.value.peers.isEmpty()) {
+
+                    consecutiveEmptyRounds + 1
+
+                } else {
+
+                    0
+
+                }
+                refreshPeerAddressesAndAnnounce(
+                    shouldFindNewPeers = shouldRetryEmptyDiscovery(consecutiveEmptyRounds = consecutiveEmptyRounds),
+                )
 
             }
 
@@ -742,7 +788,7 @@ internal class LocalSendPeerDiscovery(
      * 同一网络只运行一轮，网络切换时取消旧任务，并在写入设备列表前复核代次。
      *
      * @param expectedDiscoveryGeneration 本次公告对应的网络代次。
-     * @param shouldFindNewPeers 启动或用户刷新时为 true，定时公告仅保鲜已有设备。
+     * @param shouldFindNewPeers 启动、用户刷新或空列表限频重试时为 true，其他周期仅保鲜已有设备。
      */
     private fun scheduleHttpDiscovery(
         expectedDiscoveryGeneration: Long,
@@ -753,7 +799,7 @@ internal class LocalSendPeerDiscovery(
 
             if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return
             if (httpDiscoveryJob?.isActive == true) return
-            val wifiRoute = httpTransport.wifiRoute ?: return
+            val discoveryNetwork = activeDiscoveryNetwork ?: return
             val discoveryScope = discoveryCoroutineScope ?: return
             httpDiscoveryJob = discoveryScope.launch(context = Dispatchers.IO) {
 
@@ -766,7 +812,7 @@ internal class LocalSendPeerDiscovery(
                     mapError = { cause ->
 
                         createDiscoveryError(
-                            message = "无法通过本地代理发现设备",
+                            message = "无法通过局域网发现设备",
                             cause = cause,
                         )
 
@@ -775,10 +821,12 @@ internal class LocalSendPeerDiscovery(
 
                     networkAdapter
                         .discoverHttpPeers(
-                            wifiRoute = wifiRoute,
+                            discoveryNetwork = discoveryNetwork,
                             knownPeers = knownPeers,
+                            localFingerprint = transferStateStore.transferState.value.fingerprint,
                             shouldFindNewPeers = shouldFindNewPeers,
                             fetchPeerInfo = httpTransport::findLocalSendPeer,
+                            registerPeer = httpTransport::registerPeerWithDeviceInfo,
                         )
                         .collect { peer ->
 

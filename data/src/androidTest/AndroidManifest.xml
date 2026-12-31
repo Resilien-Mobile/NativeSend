@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 与正式版相同的 LocalSend HTTP 测试环境，仅影响测试 APK。 -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>
