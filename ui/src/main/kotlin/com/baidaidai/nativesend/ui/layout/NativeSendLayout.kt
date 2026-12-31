@@ -41,6 +41,7 @@ import com.baidaidai.nativesend.ui.component.common.ReceivedCharactersDialog
 import com.baidaidai.nativesend.ui.component.common.TransferBottomSheet
 import com.baidaidai.nativesend.ui.component.common.TransferConfirmationButtons
 import com.baidaidai.nativesend.ui.component.common.WarningDialog
+import com.baidaidai.nativesend.ui.component.diagnosticLog.DiagnosticLogTopAppBar
 import com.baidaidai.nativesend.ui.component.homeScreen.HomeScreenDialogs
 import com.baidaidai.nativesend.ui.component.homeScreen.HomeScreenTopAppBar
 import com.baidaidai.nativesend.ui.component.homeScreen.ReceiveConfirmationContent
@@ -48,10 +49,12 @@ import com.baidaidai.nativesend.ui.component.settingScreen.SettingScreenDialogs
 import com.baidaidai.nativesend.ui.component.settingScreen.SettingScreenTopAppBar
 import com.baidaidai.nativesend.ui.model.NativeSendHomeScreenViewModel
 import com.baidaidai.nativesend.ui.model.NativeSendSettingScreenViewModel
+import com.baidaidai.nativesend.ui.navigation.model.DiagnosticLogScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.HomeScreenKey
 import com.baidaidai.nativesend.ui.navigation.model.SettingScreenKey
 import com.baidaidai.nativesend.ui.navigation.nativeSendBackTransition
 import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
+import com.baidaidai.nativesend.ui.screen.DiagnosticLogScreen
 import com.baidaidai.nativesend.ui.screen.HomeScreen
 import com.baidaidai.nativesend.ui.screen.SettingScreen
 import com.baidaidai.nativesend.ui.uistate.TransferSheetState
@@ -266,6 +269,18 @@ fun NativeSendLayout(
                     SettingScreenKey -> SettingScreenTopAppBar(
                         topAppBarScrollBehavior = topAppBarScrollBehavior,
                     )
+                    DiagnosticLogScreenKey -> DiagnosticLogTopAppBar(
+                        topAppBarScrollBehavior = topAppBarScrollBehavior,
+                        onBack = {
+
+                            if (navigationBackStack.lastOrNull() == DiagnosticLogScreenKey) {
+
+                                navigationBackStack.removeAt(index = navigationBackStack.lastIndex)
+
+                            }
+
+                        },
+                    )
 
                 }
 
@@ -277,25 +292,29 @@ fun NativeSendLayout(
             },
             bottomBar = {
 
-                FloatingNavigationBar {
+                if (currentNavigationKey in bottomNavigationKeys) {
 
-                    bottomNavigationKeys.forEach { nativeSendNavigationKey ->
+                    FloatingNavigationBar {
 
-                        FloatingNavigationBarItem(
-                            isSelected = currentNavigationKey == nativeSendNavigationKey,
-                            label = nativeSendNavigationKey.title,
-                            iconRes = nativeSendNavigationKey.iconRes,
-                            onClick = {
+                        bottomNavigationKeys.forEach { nativeSendNavigationKey ->
 
-                                if (navigationBackStack.lastOrNull() != nativeSendNavigationKey) {
+                            FloatingNavigationBarItem(
+                                isSelected = currentNavigationKey == nativeSendNavigationKey,
+                                label = nativeSendNavigationKey.title,
+                                iconRes = nativeSendNavigationKey.iconRes,
+                                onClick = {
 
-                                    navigationBackStack.clear()
-                                    navigationBackStack.add(nativeSendNavigationKey)
+                                    if (navigationBackStack.lastOrNull() != nativeSendNavigationKey) {
 
-                                }
+                                        navigationBackStack.clear()
+                                        navigationBackStack.add(nativeSendNavigationKey)
 
-                            },
-                        )
+                                    }
+
+                                },
+                            )
+
+                        }
 
                     }
 
@@ -336,6 +355,24 @@ fun NativeSendLayout(
 
                         SettingScreen(
                             nativeSendSettingScreenViewModel = nativeSendSettingScreenViewModel,
+                            onShowDiagnosticLog = {
+
+                                if (navigationBackStack.lastOrNull() == SettingScreenKey) {
+
+                                    navigationBackStack.add(DiagnosticLogScreenKey)
+
+                                }
+
+                            },
+                            contentPadding = contentPadding,
+                        )
+
+                    }
+                    entry<DiagnosticLogScreenKey> {
+
+                        DiagnosticLogScreen(
+                            diagnosticLogViewModel = viewModel(),
+                            snackbarHostState = snackbarHostState,
                             contentPadding = contentPadding,
                         )
 

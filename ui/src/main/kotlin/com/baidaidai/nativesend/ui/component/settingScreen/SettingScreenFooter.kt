@@ -9,20 +9,32 @@ import com.baidaidai.nativesend.ui.component.common.settings.SettingRow
 import com.baidaidai.nativesend.ui.component.common.settings.SettingsGroup
 
 /**
- * 在设置页末尾提供应用信息入口。
+ * 在设置页末尾提供日志排查和应用信息入口。
  *
  * @param modifier 应用于关于分组。
+ * @param onShowDiagnosticLog 点击运行日志时进入诊断页面。
  * @param onShowAbout 点击关于入口时请求显示应用信息弹窗。
  */
 @Composable
 fun SettingScreenFooter(
     modifier: Modifier = Modifier,
+    onShowDiagnosticLog: () -> Unit,
     onShowAbout: () -> Unit,
 ) {
 
     SettingsGroup(
         title = "关于",
         items = listOf(
+            {
+
+                SettingRow(
+                    iconRes = R.drawable.material_symbols_insert_drive_file,
+                    title = "运行日志",
+                    subtitle = "本次运行的最近 500 条记录",
+                    onClick = onShowDiagnosticLog,
+                )
+
+            },
             {
 
                 SettingRow(
@@ -46,7 +58,10 @@ private fun SettingScreenFooterPreview() {
 
     MaterialTheme {
 
-        SettingScreenFooter(onShowAbout = {})
+        SettingScreenFooter(
+            onShowDiagnosticLog = {},
+            onShowAbout = {},
+        )
 
     }
 

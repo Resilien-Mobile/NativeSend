@@ -17,11 +17,13 @@ import com.baidaidai.nativesend.ui.uistate.SettingScreenDialog
  * 观察偏好与前台服务状态，按设备、接收策略、文件与显示分组展示设置。
  *
  * @param nativeSendSettingScreenViewModel 根布局提供的设置实例，负责同步偏好并协调权限请求。
+ * @param onShowDiagnosticLog 由根布局打开运行日志二级页面。
  * @param contentPadding 根布局提供的内容避让，由页面滚动容器处理顶部和随内容滚动的底部留白。
  */
 @Composable
 fun SettingScreen(
     nativeSendSettingScreenViewModel: NativeSendSettingScreenViewModel,
+    onShowDiagnosticLog: () -> Unit,
     contentPadding: PaddingValues,
 ) {
 
@@ -71,8 +73,9 @@ fun SettingScreen(
             onDynamicColorEnabledChange = nativeSendSettingScreenViewModel::updateDynamicColorEnabled,
         )
 
-        // 应用信息
+        // 诊断与应用信息
         SettingScreenFooter(
+            onShowDiagnosticLog = onShowDiagnosticLog,
             onShowAbout = {
 
                 nativeSendSettingScreenViewModel.showDialog(dialog = SettingScreenDialog.About)
