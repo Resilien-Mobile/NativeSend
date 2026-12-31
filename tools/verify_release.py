@@ -246,10 +246,29 @@ def verify_send(port, peer):
             confirmation = wait_for("发送到 " + peer["alias"], "开始发送", "1 个项目", f"{len(sample)} B")
             tap(confirmation, "开始发送")
             require(receiver.received.wait(15), "未收到预期的上传请求和完整正文")
-            wait_for("本机在线")
+            wait_for("核心正常")
             print("设备注册、分享入口、HTTP 协商和文本上传通过", flush=True)
         finally:
             receiver.shutdown()
+
+
+def verify_core_restart(port, original_identity):
+    """从中控确认重建核心，检查同一进程内原端口和设备标识仍然有效。"""
+    process_id = adb("shell", "pidof", PACKAGE)
+    visible = wait_for("核心正常", "选择分享内容")
+    tap(visible, "核心正常")
+    confirmation = wait_for("强制重启核心？", "取消", "强制重启")
+    tap(confirmation, "取消")
+    visible = wait_for("核心正常", "选择分享内容")
+    tap(visible, "核心正常")
+    confirmation = wait_for("强制重启核心？", "强制重启")
+    tap(confirmation, "强制重启")
+    wait_for("核心正常", "核心已重启")
+    status, restarted = request(port, "info")
+    require(status == 200 and restarted["fingerprint"] == original_identity["fingerprint"]
+            and restarted["port"] == original_identity["port"], "重启核心后身份或监听端口变化")
+    require(adb("shell", "pidof", PACKAGE) == process_id, "重启核心不应重启应用进程")
+    print("取消、强制重启核心和原端口恢复通过", flush=True)
 
 
 def verify_device():
@@ -258,7 +277,7 @@ def verify_device():
     install = adb("install", "-r", APK, timeout=150)
     require("Success" in install, "安装失败，不自动卸载已有应用")
     launch("-S")
-    visible = wait_for("本机在线", "选择分享内容", "设置")
+    visible = wait_for("核心正常", "选择分享内容", "设置")
     require("清空" not in visible, "已有待发送内容，停止回归")
     tap(visible, "设置")
     settings = wait_for("设备与网络", "网络端口", "中控")
@@ -267,7 +286,7 @@ def verify_device():
     port_label = labels[labels.index("网络端口") + 1]
     listen_port = int(os.environ.get("NATIVESEND_PORT", port_label))
     tap(settings, "中控")
-    wait_for("选择分享内容", "本机在线")
+    wait_for("选择分享内容", "核心正常")
     print("Release 安装、启动与导航通过", flush=True)
 
     with tunnel("forward", listen_port) as port:
@@ -276,13 +295,14 @@ def verify_device():
                 and info["port"] == listen_port and info["fingerprint"], "LocalSend HTTP 服务信息异常")
         peer = {"alias": "000QA" + uuid.uuid4().hex[:8], "deviceType": "desktop",
                 "protocol": "http", "port": 53317, "fingerprint": uuid.uuid4().hex}
+        verify_core_restart(port, info)
         verify_approval(port, peer)
         if os.environ.get("NATIVESEND_VERIFY_STORAGE") == "1":
             verify_storage(port, peer)
         verify_send(port, peer)
         # 重启仅清理本次临时设备和待发清单，同时检查安装标识持久化。
         launch("-S")
-        wait_for("本机在线", "选择分享内容")
+        wait_for("核心正常", "选择分享内容")
         status, relaunched = request(port, "info")
         require(status == 200 and relaunched["fingerprint"] == info["fingerprint"], "冷启动后设备标识变化")
         print("冷启动后服务可用，设备标识一致", flush=True)

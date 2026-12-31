@@ -118,11 +118,13 @@ class NetworkEngine @Inject internal constructor(
     /**
      * 在 IO 调度器启动 HTTP 与发现服务；失败时只清理由本次启动创建的监听器。
      *
-     * @param appSettings 本次启用的监听端口与收发策略，先保存为当前配置；已有监听器时不重复创建。
+     * @param appSettings 本次启用的监听端口与收发策略。
+     * @param shouldRestartCore 用户确认后强制替换现有监听器、设备发现和 HTTP 连接，其他调用保持幂等。
      * @return HTTP 监听成功并安排接收回收与设备发现时为 Ok，发现失败单独上报；监听启动失败时为 Err，并回滚本次资源。
      */
     suspend fun start(
-        appSettings: AppSettings
+        appSettings: AppSettings,
+        shouldRestartCore: Boolean,
     ): Result<Unit, TransferError> {
 
         var createdHttpServer: KtorLocalSendServer? = null
@@ -143,6 +145,13 @@ class NetworkEngine @Inject internal constructor(
 
                     synchronized(engineLifecycleLock) {
 
+                        // 强制重启与普通启动共用同一个生命周期锁，避免新监听器误用旧连接。
+                        if (shouldRestartCore) {
+
+                            diagnostics.recordEvent(message = "用户请求强制重启核心")
+                            stopNetworkServices()
+
+                        }
                         this@NetworkEngine.appSettings = appSettings
                         if (httpServer != null) return@synchronized Ok(value = Unit)
                         val newHttpServer = createHttpServer(serverPort = appSettings.port)

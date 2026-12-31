@@ -61,12 +61,17 @@ class TransferGatewayImpl @Inject constructor(
     /**
      * 按当前设置启动本机接收监听和局域网设备发现，启动失败通过 Result 返回。
      *
-     * @param settings 本次启动使用的设备名称、监听端口和接收保存策略；已运行的监听器不会重复创建。
+     * @param settings 本次启动使用的设备名称、监听端口和接收保存策略。
+     * @param shouldRestartCore 是否终止活动会话并重新建立网络资源，普通启动复用现有实例。
      * @return HTTP 监听启动结果；设备标识、端口或网络服务启动失败返回传输领域错误，并清理本次启动资源。
      */
     override suspend fun start(
-        settings: AppSettings
-    ) = networkEngine.start(appSettings = settings)
+        settings: AppSettings,
+        shouldRestartCore: Boolean,
+    ) = networkEngine.start(
+        appSettings = settings,
+        shouldRestartCore = shouldRestartCore,
+    )
 
     /** 停止监听、设备发现和活动传输，并释放引擎持有的网络资源。 */
     override fun stop() = networkEngine.stop()

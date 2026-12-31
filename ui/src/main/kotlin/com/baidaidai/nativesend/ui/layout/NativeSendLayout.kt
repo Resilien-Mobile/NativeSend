@@ -57,6 +57,7 @@ import com.baidaidai.nativesend.ui.navigation.nativeSendForwardTransition
 import com.baidaidai.nativesend.ui.screen.DiagnosticLogScreen
 import com.baidaidai.nativesend.ui.screen.HomeScreen
 import com.baidaidai.nativesend.ui.screen.SettingScreen
+import com.baidaidai.nativesend.ui.uistate.HomeScreenDialog
 import com.baidaidai.nativesend.ui.uistate.TransferSheetState
 
 /**
@@ -79,6 +80,8 @@ fun NativeSendLayout(
 
     // 传输进度由中控展示，根布局只在监听状态或待审批请求变化时更新。
     val transferState = nativeSendHomeScreenViewModel.transferState
+        .collectAsStateWithLifecycle()
+    val isCoreRestarting by nativeSendHomeScreenViewModel.isCoreRestarting
         .collectAsStateWithLifecycle()
     val isListening by remember(transferState) {
 
@@ -264,7 +267,13 @@ fun NativeSendLayout(
 
                     HomeScreenKey -> HomeScreenTopAppBar(
                         topAppBarScrollBehavior = topAppBarScrollBehavior,
-                        isDeviceOnline = isListening && hasLocalNetworkPermission,
+                        isCoreRunning = isListening && hasLocalNetworkPermission,
+                        isCoreRestarting = isCoreRestarting,
+                        onRequestCoreRestart = {
+
+                            nativeSendHomeScreenViewModel.showDialog(dialog = HomeScreenDialog.RestartCore)
+
+                        },
                     )
                     SettingScreenKey -> SettingScreenTopAppBar(
                         topAppBarScrollBehavior = topAppBarScrollBehavior,
@@ -481,6 +490,7 @@ fun NativeSendLayout(
                     activeDialog = activeDialog,
                     onAddCharacters = nativeSendHomeScreenViewModel::addCharacters,
                     onConnectPeerByAddress = nativeSendHomeScreenViewModel::connectPeerByAddress,
+                    onRestartCore = nativeSendHomeScreenViewModel::restartTransferCore,
                     onDismiss = nativeSendHomeScreenViewModel::dismissDialog,
                 )
 

@@ -18,18 +18,45 @@ import com.baidaidai.nativesend.ui.component.common.BrandMark
 import com.baidaidai.nativesend.ui.component.common.StatusPill
 
 /**
- * 由根布局在中控页装载品牌顶栏和本机在线指示。
+ * 由根布局在中控页装载品牌顶栏和核心状态入口。
  *
  * @param modifier 应用于可折叠顶栏。
  * @param topAppBarScrollBehavior 根布局创建并绑定到页面滚动容器的折叠行为。
- * @param isDeviceOnline 本机已获得局域网权限且正在监听时为 true。
+ * @param isCoreRunning 局域网核心正在监听时为 true。
+ * @param isCoreRestarting 正在重启时优先显示重启状态并禁止重复操作。
+ * @param onRequestCoreRestart 点击状态胶囊时请求确认强制重启。
  */
 @Composable
 fun HomeScreenTopAppBar(
     modifier: Modifier = Modifier,
     topAppBarScrollBehavior: TopAppBarScrollBehavior,
-    isDeviceOnline: Boolean,
+    isCoreRunning: Boolean,
+    isCoreRestarting: Boolean,
+    onRequestCoreRestart: () -> Unit,
 ) {
+
+    // 重启期间监听器会短暂离线，不闪现未运行状态。
+    val coreStatusLabel = when {
+
+        isCoreRestarting -> {
+
+            "重启中"
+
+        }
+
+        isCoreRunning -> {
+
+            "核心正常"
+
+        }
+
+        else -> {
+
+            "核心未运行"
+
+        }
+
+    }
 
     LargeFlexibleTopAppBar(
         title = {
@@ -48,8 +75,11 @@ fun HomeScreenTopAppBar(
         actions = {
 
             StatusPill(
-                isDeviceOnline = isDeviceOnline,
-                label = if (isDeviceOnline) "本机在线" else "未连接",
+                isActive = isCoreRunning && !isCoreRestarting,
+                label = coreStatusLabel,
+                enabled = !isCoreRestarting,
+                onClickLabel = "强制重启核心",
+                onClick = onRequestCoreRestart,
                 modifier = Modifier.padding(end = 16.dp)
             )
 
@@ -60,7 +90,7 @@ fun HomeScreenTopAppBar(
 
 }
 
-/** 预览本机在线时的中控顶栏。 */
+/** 预览核心运行时的中控顶栏。 */
 @Preview
 @Composable
 private fun HomeScreenTopAppBarPreview() {
@@ -69,7 +99,9 @@ private fun HomeScreenTopAppBarPreview() {
 
         HomeScreenTopAppBar(
             topAppBarScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(),
-            isDeviceOnline = true,
+            isCoreRunning = true,
+            isCoreRestarting = false,
+            onRequestCoreRestart = {},
         )
 
     }

@@ -13,30 +13,49 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 
 /**
- * 以圆点、颜色和文字展示本机在线状态，颜色跟随 Material 主题。
+ * 以圆点、颜色和文字展示可操作的状态，由调用方持有状态并处理点击。
+ * 使用 Material 可点击表面保留最小触控区，不扩大胶囊的可见背景。
  *
  * ```kotlin
- * StatusPill(isDeviceOnline = true, label = "本机在线")
+ * StatusPill(
+ *     isActive = true,
+ *     label = "核心正常",
+ *     enabled = true,
+ *     onClickLabel = "强制重启核心",
+ *     onClick = onRequestCoreRestart,
+ * )
  * ```
  *
- * @param modifier 在线状态容器的位置与大小。
- * @param isDeviceOnline 本机是否处于可用监听状态，决定圆点与容器使用在线或离线颜色。
- * @param label 与当前在线状态对应的可见说明，由调用方提供。
+ * @param modifier 状态容器的位置与大小。
+ * @param isActive 状态是否正常，决定圆点与容器的配色。
+ * @param label 与当前状态对应的可见说明。
+ * @param enabled 是否允许用户触发操作。
+ * @param onClickLabel 面向无障碍服务的操作说明。
+ * @param onClick 可操作时点击胶囊触发的回调。
  */
 @Composable
 fun StatusPill(
     modifier: Modifier = Modifier,
-    isDeviceOnline: Boolean,
+    isActive: Boolean,
     label: String,
+    enabled: Boolean,
+    onClickLabel: String,
+    onClick: () -> Unit,
 ) {
 
     val colors = MaterialTheme.colorScheme
     Surface(
-        color = if (isDeviceOnline) {
+        onClick = onClick,
+        enabled = enabled,
+        color = if (isActive) {
 
             colors.primaryContainer
 
@@ -46,7 +65,19 @@ fun StatusPill(
 
         },
         shape = CircleShape,
-        modifier = modifier
+        modifier = modifier.semantics {
+
+            role = Role.Button
+            if (enabled) {
+
+                this.onClick(
+                    label = onClickLabel,
+                    action = null,
+                )
+
+            }
+
+        }
     ) {
 
         Row(
@@ -62,14 +93,14 @@ fun StatusPill(
                 modifier = Modifier
                     .size(size = 6.dp)
                     .background(
-                        color = if (isDeviceOnline) colors.primary else colors.outline,
+                        color = if (isActive) colors.primary else colors.outline,
                         shape = CircleShape,
                     )
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isDeviceOnline) {
+                color = if (isActive) {
 
                     colors.onPrimaryContainer
 
@@ -86,14 +117,20 @@ fun StatusPill(
 
 }
 
-/** 预览本机在线时的标题栏标记。 */
+/** 预览可触发操作的核心状态胶囊。 */
 @Preview(showBackground = true)
 @Composable
 private fun StatusPillPreview() {
 
     MaterialTheme {
 
-        StatusPill(isDeviceOnline = true, label = "本机在线")
+        StatusPill(
+            isActive = true,
+            label = "核心正常",
+            enabled = true,
+            onClickLabel = "强制重启核心",
+            onClick = {},
+        )
 
     }
 

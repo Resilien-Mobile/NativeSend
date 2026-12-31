@@ -74,11 +74,13 @@ interface TransferGateway {
      * ```
      *
      * @param settings 本轮监听使用的设备公告、端口及收发策略快照。
+     * @param shouldRestartCore 用户确认强制重启时为 true，先取消当前会话并释放监听和发现资源。
      * @return 监听器启动或已在运行时成功，设备标识读取、端口绑定等启动失败返回 [TransferError]。
      * @throws kotlinx.coroutines.CancellationException 调用协程被取消时向上传播。
      */
     suspend fun start(
-        settings: AppSettings
+        settings: AppSettings,
+        shouldRestartCore: Boolean = false,
     ): Result<Unit, TransferError>
 
     /**
