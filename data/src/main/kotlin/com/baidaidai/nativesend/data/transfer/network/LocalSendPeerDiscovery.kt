@@ -3,6 +3,7 @@ package com.baidaidai.nativesend.data.transfer.network
 import android.content.Context
 import android.net.wifi.WifiManager
 import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.diagnostic.model.DiagnosticLogLevel
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.DEFAULT_LISTEN_PORT
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
@@ -38,6 +39,7 @@ import org.json.JSONObject
 /**
  * 负责 UDP 设备公告、HTTP 补充发现、设备保鲜和网络切换重建，不参与文件会话审批或收发。
  *
+ * @param diagnostics 记录组播监听、发现路径以及注册回执，忽略未响应的候选地址。
  * @param context 取得应用 Context、连接管理器和 Wi-Fi 组播锁，不保留界面 Context。
  * @param applicationScope 作为每轮独立发现 SupervisorJob 的父作用域，引擎停止时会撤销该轮全部任务。
  * @param protocolCodec 编解码本机公告和对端设备身份，不处理文件正文。
@@ -47,6 +49,7 @@ import org.json.JSONObject
  * @param networkAddressResolver 查询当前 IPv4 地址及可参与组播的网卡，网络切换后重新计算。
  */
 internal class LocalSendPeerDiscovery(
+    private val diagnostics: LocalSendDiagnostics,
     context: Context,
     private val applicationScope: CoroutineScope,
     private val protocolCodec: LocalSendProtocolCodec,
@@ -178,6 +181,10 @@ internal class LocalSendPeerDiscovery(
         } ?: return
         activeDiscoveryScope.launch(context = Dispatchers.IO) {
 
+            diagnostics.recordEvent(
+                message = "手动刷新附近设备",
+                level = DiagnosticLogLevel.Debug,
+            )
             refreshPeerAddressesAndAnnounce(shouldFindNewPeers = true)
 
         }
@@ -293,6 +300,10 @@ internal class LocalSendPeerDiscovery(
 
                 }
                 startMulticastReception(discoveryScope = activeDiscoveryScope)
+                diagnostics.recordDiscoveryNetwork(
+                    network = discoveryNetwork,
+                    multicastListenerCount = multicastReceivers.size,
+                )
                 activeDiscoveryGeneration
 
             }
@@ -676,6 +687,11 @@ internal class LocalSendPeerDiscovery(
                 if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return@synchronized
                 registrationResult.onOk { registeredPeer ->
 
+                    diagnostics.recordEvent(
+                        message = "已回应 UDP 公告，设备注册成功",
+                        level = DiagnosticLogLevel.Debug,
+                    )
+
                     transferStateStore.rememberDiscoveredPeer(
                         discoveredPeer = registeredPeer,
                     )
@@ -684,8 +700,14 @@ internal class LocalSendPeerDiscovery(
 
             }
             // 对方可能暂时无法接收 TCP。保留已发现的设备并以组播回应，避免每轮公告都打断用户。
-            registrationResult.onErr {
+            registrationResult.onErr { error ->
 
+                if (!isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) return@onErr
+                diagnostics.recordFailure(
+                    operation = "设备注册失败，改用 UDP 组播回应",
+                    error = error,
+                    level = DiagnosticLogLevel.Warning,
+                )
                 announceLocalDevice(
                     expectedDiscoveryGeneration = expectedDiscoveryGeneration,
                     shouldRequestPeerResponses = false,
@@ -819,6 +841,7 @@ internal class LocalSendPeerDiscovery(
                     },
                 ) {
 
+                    var verifiedPeerCount = 0
                     networkAdapter
                         .discoverHttpPeers(
                             discoveryNetwork = discoveryNetwork,
@@ -826,16 +849,25 @@ internal class LocalSendPeerDiscovery(
                             localFingerprint = transferStateStore.transferState.value.fingerprint,
                             shouldFindNewPeers = shouldFindNewPeers,
                             fetchPeerInfo = httpTransport::findLocalSendPeer,
-                            registerPeer = httpTransport::registerPeerWithDeviceInfo,
+                            registerPeer = ::registerHttpPeer,
                         )
                         .collect { peer ->
 
+                            verifiedPeerCount++
                             rememberHttpPeer(
                                 expectedDiscoveryGeneration = expectedDiscoveryGeneration,
                                 peer = peer,
                             )
 
                         }
+                    if (shouldFindNewPeers && isCurrentDiscoveryGeneration(expectedDiscoveryGeneration = expectedDiscoveryGeneration)) {
+
+                        diagnostics.recordDiscoveryResult(
+                            verifiedPeerCount = verifiedPeerCount,
+                            nearbyPeerCount = transferStateStore.transferState.value.peers.size,
+                        )
+
+                    }
 
                 }
                     .onErr { transferError ->
@@ -852,6 +884,33 @@ internal class LocalSendPeerDiscovery(
         }
 
     }
+
+    /** 向已核验端点回送本机信息，失败仅记录警告，不中断其他地址的发现。 */
+    private suspend fun registerHttpPeer(
+        peer: Peer,
+        route: LocalSendHttpRoute,
+    ): Result<Peer, TransferError> = httpTransport
+        .registerPeerWithDeviceInfo(
+            targetPeer = peer,
+            registrationRoute = route,
+        )
+        .onOk {
+
+            diagnostics.recordEvent(
+                message = "HTTP 发现 · 对端已确认设备注册",
+                level = DiagnosticLogLevel.Debug,
+            )
+
+        }
+        .onErr { error ->
+
+            diagnostics.recordFailure(
+                operation = "HTTP 发现 · 对端未确认设备注册",
+                error = error,
+                level = DiagnosticLogLevel.Warning,
+            )
+
+        }
 
     /** 在同一临界区核验代次并发布设备，避免旧网络最后一个响应污染新列表。 */
     private fun rememberHttpPeer(

@@ -1,5 +1,6 @@
 package com.baidaidai.nativesend.data.transfer.network
 
+import com.baidaidai.nativesend.data.diagnostic.repository.InMemoryDiagnosticLogRepository
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -91,7 +92,9 @@ class LocalSendProtocolCodecTest {
     @Test
     fun repeatedDiscoveryKeepsLatestPeerAndIgnoresLocalIdentity() {
 
-        val transferStateStore = LocalSendTransferStateStore()
+        val transferStateStore = LocalSendTransferStateStore(
+            diagnostics = LocalSendDiagnostics(repository = InMemoryDiagnosticLogRepository()),
+        )
         transferStateStore.markServerStarted(
             localIpAddress = phoneIpAddress,
             deviceFingerprint = "phone-fingerprint",

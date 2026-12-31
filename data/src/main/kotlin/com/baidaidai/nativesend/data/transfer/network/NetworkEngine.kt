@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
  *
  * @param context 供身份存储、系统网络服务和内容解析使用的应用 Context，生命周期覆盖整个网络引擎。
  * @param applicationScope 承载发现会话、超时回收和远端取消等应用级任务。
+ * @property diagnostics 同一监听周期内发现、注册与文件收发共用的诊断记录入口。
  * @param networkAdapter 设备发现与 HTTP 传输共用的局域网适配器。
  */
 @Singleton
@@ -32,6 +33,7 @@ class NetworkEngine @Inject internal constructor(
     @ApplicationContext context: Context,
     @ApplicationScope applicationScope: CoroutineScope,
     networkAdapter: LocalSendNetworkAdapter,
+    private val diagnostics: LocalSendDiagnostics,
 ) {
 
     // 本机配置与生命周期
@@ -46,7 +48,7 @@ class NetworkEngine @Inject internal constructor(
     private var httpServer: KtorLocalSendServer? = null
 
     // 协议与共享传输数据
-    private val transferStateStore = LocalSendTransferStateStore()
+    private val transferStateStore = LocalSendTransferStateStore(diagnostics = diagnostics)
     private val protocolCodec = LocalSendProtocolCodec(
         loadAppSettings = {
 
@@ -83,6 +85,7 @@ class NetworkEngine @Inject internal constructor(
         },
     )
     private val transferSender = LocalSendTransferSender(
+        diagnostics = diagnostics,
         context = context,
         applicationScope = applicationScope,
         protocolCodec = protocolCodec,
@@ -90,6 +93,7 @@ class NetworkEngine @Inject internal constructor(
         transferStateStore = transferStateStore,
     )
     private val peerDiscovery = LocalSendPeerDiscovery(
+        diagnostics = diagnostics,
         context = context,
         applicationScope = applicationScope,
         protocolCodec = protocolCodec,
@@ -99,6 +103,7 @@ class NetworkEngine @Inject internal constructor(
         networkAdapter = networkAdapter,
     )
     private val requestRouter = LocalSendRequestRouter(
+        diagnostics = diagnostics,
         protocolCodec = protocolCodec,
         transferReceiver = transferReceiver,
         transferStateStore = transferStateStore,
@@ -156,6 +161,14 @@ class NetworkEngine @Inject internal constructor(
                 .onOk {
 
                     createdHttpServer = null
+
+                }
+                .onErr { error ->
+
+                    diagnostics.recordFailure(
+                        operation = "局域网服务启动失败 · 端口 ${appSettings.port}",
+                        error = error,
+                    )
 
                 }
 
@@ -224,8 +237,15 @@ class NetworkEngine @Inject internal constructor(
             .registerPeerByAddress(deviceAddress = deviceAddress)
             .map { discoveredPeer ->
 
-                transferStateStore.rememberDiscoveredPeer(
-                    discoveredPeer = discoveredPeer,
+                transferStateStore.rememberDiscoveredPeer(discoveredPeer = discoveredPeer)
+                diagnostics.recordEvent(message = "手动连接成功")
+
+            }
+            .onErr { error ->
+
+                diagnostics.recordFailure(
+                    operation = "手动连接失败",
+                    error = error,
                 )
 
             }
@@ -320,6 +340,7 @@ class NetworkEngine @Inject internal constructor(
                         localIpAddress = networkAddressResolver.resolveLocalIpAddress(),
                         deviceFingerprint = localDeviceFingerprint,
                     )
+                    diagnostics.recordEvent(message = "局域网服务已启动 · HTTP 端口 $listenPort")
                     transferReceiver.startSessionExpiration()
                     peerDiscovery.startDiscovery(
                         listenPort = listenPort,
@@ -350,6 +371,7 @@ class NetworkEngine @Inject internal constructor(
                 transferStateStore.reportTransferError(transferError = transferError)
 
             }
+        if (transferState.value.isRunning) diagnostics.recordEvent(message = "局域网服务已停止")
         httpServer = null
         httpTransport
             .closePeerConnections()

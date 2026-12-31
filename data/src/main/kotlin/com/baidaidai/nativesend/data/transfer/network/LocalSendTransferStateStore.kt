@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.update
 private const val MAX_RECENT_TRANSFER_RECORDS = 500
 
 /** 原子维护设备、审批与传输记录，并单独发布接收完成和领域错误事件。 */
-internal class LocalSendTransferStateStore {
+internal class LocalSendTransferStateStore(
+    private val diagnostics: LocalSendDiagnostics,
+) {
 
     // 可观察传输数据
     private val mutableTransferState = MutableStateFlow(value = TransferState())
@@ -179,6 +181,7 @@ internal class LocalSendTransferStateStore {
         incomingRequest: IncomingRequest
     ) {
 
+        diagnostics.recordEvent(message = "等待接收确认 · ${incomingRequest.files.size} 个项目")
         mutableTransferState.update { transferState ->
 
             transferState.copy(incoming = incomingRequest)
@@ -446,6 +449,10 @@ internal class LocalSendTransferStateStore {
         transferError: TransferError
     ) {
 
+        diagnostics.recordFailure(
+            operation = if (transferError.title == "设备发现失败") "设备发现失败" else "传输服务异常",
+            error = transferError,
+        )
         transferErrorChannel.trySend(element = transferError)
 
     }
