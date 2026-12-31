@@ -2,6 +2,7 @@ package com.baidaidai.nativesend.data.transfer.network
 
 import android.content.Context
 import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.domain.diagnostic.model.DiagnosticLogLevel
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.baidaidai.nativesend.domain.transfer.model.Direction
@@ -43,8 +44,10 @@ import org.json.JSONObject
  * @param protocolCodec 编码本机设备信息、文件清单及 LocalSend 路由。
  * @param httpTransport 执行 HTTP 请求，并管理客户端连接。
  * @param transferStateStore 发布逐文件进度、完成状态及独立清理错误事件。
+ * @param diagnostics 只记录脱敏后的网络事件，不收集请求正文或异常文本。
  */
 internal class LocalSendTransferSender(
+    private val diagnostics: LocalSendDiagnostics,
     private val context: Context,
     private val applicationScope: CoroutineScope,
     private val protocolCodec: LocalSendProtocolCodec,
@@ -95,6 +98,24 @@ internal class LocalSendTransferSender(
 
         }
             .flatten()
+            .onOk {
+
+                diagnostics.recordEvent(message = "发送完成 · ${sharedFiles.size} 个项目")
+
+            }
+            .onErr { error ->
+
+                // HTTP 拒绝和用户撤销已在对应步骤记录，底层异常只按类型说明原因。
+                if (error.cause != null) {
+
+                    diagnostics.recordFailure(
+                        operation = "发送失败",
+                        error = error,
+                    )
+
+                }
+
+            }
 
     }
 
@@ -117,7 +138,23 @@ internal class LocalSendTransferSender(
         // 在构造包含清单与 PIN 的请求之前完成无正文探测，之后不跨路由重放。
         val httpRoute = httpTransport
             .resolveHttpRoute(targetPeer = targetPeer)
-            .getOrElse { error -> return Err(error = error) }
+            .getOrElse { error ->
+
+                if (error.cause == null) {
+
+                    diagnostics.recordFailure(
+                        operation = "发送路径不可用",
+                        error = error,
+                    )
+
+                }
+                return Err(error = error)
+
+            }
+        diagnostics.recordSendingRoute(
+            route = httpRoute,
+            itemCount = sharedFiles.size,
+        )
         val sendingSession = createOutgoingTransferSession(
             targetPeer = targetPeer,
             httpRoute = httpRoute,
@@ -188,6 +225,7 @@ internal class LocalSendTransferSender(
         outgoingTransferSessions[localSessionId]
             ?.let { sendingSession ->
 
+                diagnostics.recordEvent(message = "取消发送")
                 sendingSession.isCancelled.set(true)
                 sendingSession.activeRequestJob?.cancel()
                 transferStateStore.finishActiveSessionTransfers(
@@ -352,6 +390,10 @@ internal class LocalSendTransferSender(
         httpResponse: HttpResponse,
     ): Result<OutgoingTransferPreparation, TransferError> {
 
+        diagnostics.recordHttpStatus(
+            operation = "发送协商",
+            statusCode = httpResponse.status.value,
+        )
         if (httpResponse.status.value == 204) return Ok(value = OutgoingTransferPreparation(isAlreadyCompleted = true))
         val rejectionMessage = when (httpResponse.status.value) {
 
@@ -503,6 +545,11 @@ internal class LocalSendTransferSender(
         sendingSession.hasFinishedUploadingAcceptedFiles.set(true)
         return firstRejectedFileError?.let {
 
+            diagnostics.recordEvent(
+                message = "发送结束 · 对方未接收全部项目",
+                level = DiagnosticLogLevel.Warning,
+            )
+
             Err(error = it)
 
         } ?: Ok(value = Unit)
@@ -535,8 +582,19 @@ internal class LocalSendTransferSender(
             httpRequest = uploadRequest,
             readResponse = { httpResponse ->
 
-                if (httpResponse.status.value in 200..299) Ok(value = Unit)
-                else Err(error = TransferError(message = "文件发送失败（${httpResponse.status.value}）"))
+                if (httpResponse.status.value in 200..299) {
+
+                    Ok(value = Unit)
+
+                } else {
+
+                    diagnostics.recordHttpStatus(
+                        operation = "上传失败",
+                        statusCode = httpResponse.status.value,
+                    )
+                    Err(error = TransferError(message = "文件发送失败（${httpResponse.status.value}）"))
+
+                }
 
             },
         )

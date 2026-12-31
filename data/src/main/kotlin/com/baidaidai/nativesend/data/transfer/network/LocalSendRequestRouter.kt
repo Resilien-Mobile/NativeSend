@@ -11,8 +11,10 @@ import org.json.JSONException
  * @param protocolCodec 读取设备 JSON、生成本机信息及统一协议响应。
  * @param transferReceiver 处理协商、正文上传和远端取消等接收会话接口。
  * @param transferStateStore 保存注册设备并发布路由处理失败的独立领域事件。
+ * @param diagnostics 只记录脱敏后的网络事件，不收集请求正文或异常文本。
  */
 internal class LocalSendRequestRouter(
+    private val diagnostics: LocalSendDiagnostics,
     private val protocolCodec: LocalSendProtocolCodec,
     private val transferReceiver: LocalSendTransferReceiver,
     private val transferStateStore: LocalSendTransferStateStore,
@@ -70,6 +72,18 @@ internal class LocalSendRequestRouter(
             }
 
         }
+            .also { response ->
+
+                if (httpRequest.method == "POST") {
+
+                    diagnostics.recordIncomingResponse(
+                        routeName = routeName,
+                        statusCode = response.statusCode,
+                    )
+
+                }
+
+            }
 
     }
         .getOrElse { failureResponse ->

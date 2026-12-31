@@ -8,11 +8,13 @@ import com.baidaidai.nativesend.application.runtime.ObserveRuntimeErrorUseCase
 import com.baidaidai.nativesend.application.setting.ObserveSettingsUseCase
 import com.baidaidai.nativesend.application.setting.SetForegroundServiceEnabledUseCase
 import com.baidaidai.nativesend.application.setting.SyncSettingsUseCase
+import com.baidaidai.nativesend.application.transfer.ObserveLocalIpAddressUseCase
 import com.baidaidai.nativesend.domain.error.NativeSendError
 import com.baidaidai.nativesend.domain.setting.error.SettingError
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.ui.uistate.SettingScreenDialog
 import com.baidaidai.nativesend.ui.uistate.SettingScreenUiEffect
+import com.github.michaelbull.result.getOrElse
 import com.github.michaelbull.result.onErr
 import com.github.michaelbull.result.onOk
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -32,6 +35,7 @@ import kotlinx.coroutines.launch
  * 观察并同步设置偏好，协调系统授权回流和前台接收开关，独立发布设置与运行时错误。
  *
  * @param observeSettingsUseCase 提供持久化偏好流，页面与最近任务可见性共享同一份真实快照。
+ * @param observeLocalIpAddressUseCase 提供系统分配的本机内网地址，网络切换时更新。
  * @param observeForegroundServiceStateUseCase 提供前台接收服务实际运行状态，与启用偏好分开展示。
  * @param observeRuntimeErrorUseCase 提供服务运行时错误，初始化后转发到设置页面的独立错误流。
  * @property syncSettingsUseCase 在最新偏好上执行原子变换、校验并持久化。
@@ -42,6 +46,7 @@ import kotlinx.coroutines.launch
 class NativeSendSettingScreenViewModel @Inject constructor(
     // 状态观察
     observeSettingsUseCase: ObserveSettingsUseCase,
+    observeLocalIpAddressUseCase: ObserveLocalIpAddressUseCase,
     observeForegroundServiceStateUseCase: ObserveForegroundServiceStateUseCase,
     observeRuntimeErrorUseCase: ObserveRuntimeErrorUseCase,
     // 偏好与前台服务控制
@@ -67,6 +72,24 @@ class NativeSendSettingScreenViewModel @Inject constructor(
     // 独立错误事件
     private val mutableSettingScreenError = MutableSharedFlow<NativeSendError?>(replay = 1)
     val settingScreenError = mutableSettingScreenError.asSharedFlow()
+
+    // 设置页退出后立即注销系统回调，并清除地址，避免再次进入时短暂显示旧网段。
+    val localIpAddress: StateFlow<String?> = observeLocalIpAddressUseCase()
+        .map { addressResult ->
+
+            addressResult.getOrElse { error ->
+
+                mutableSettingScreenError.emit(value = error)
+                null
+
+            }
+
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(replayExpirationMillis = 0),
+            initialValue = null,
+        )
 
     // 一次性平台事件
     private val settingScreenUiEffectChannel = Channel<SettingScreenUiEffect>(capacity = Channel.BUFFERED)

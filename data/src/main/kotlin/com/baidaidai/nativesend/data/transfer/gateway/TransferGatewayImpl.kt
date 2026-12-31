@@ -1,10 +1,14 @@
 package com.baidaidai.nativesend.data.transfer.gateway
 
+import android.content.Context
+import android.net.ConnectivityManager
 import com.baidaidai.nativesend.data.transfer.network.NetworkEngine
+import com.baidaidai.nativesend.data.transfer.network.observeLocalIpAddress
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -12,11 +16,15 @@ import javax.inject.Singleton
  * 将应用层传输契约映射到网络引擎门面，统一暴露状态、接收事件和领域结果。
  *
  * @property networkEngine 全应用共享的网络引擎，管理设备发现、传输会话和接收监听。
+ * @param context 提供系统连接管理器，地址观察不依赖网络引擎是否启动。
  */
 @Singleton
 class TransferGatewayImpl @Inject constructor(
     private val networkEngine: NetworkEngine,
+    @ApplicationContext context: Context,
 ) : TransferGateway {
+
+    private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
 
     // 实时状态与独立事件流
 
@@ -26,6 +34,13 @@ class TransferGatewayImpl @Inject constructor(
      * @return 网络引擎的只读 StateFlow，订阅后立即获得当前监听、设备、审批和逐文件进度快照。
      */
     override fun observeTransferState() = networkEngine.transferState
+
+    /**
+     * 仅在收集期间订阅物理局域网变化，不申请连接或绑定套接字。
+     *
+     * @return 本机局域网 IPv4 地址，断开时为 null，监听注册失败时返回传输错误。
+     */
+    override fun observeLocalIpAddress() = connectivityManager.observeLocalIpAddress()
 
     /**
      * 暴露文件提交完成事件，用于触发接收通知；不会重放历史传输状态。
@@ -46,12 +61,17 @@ class TransferGatewayImpl @Inject constructor(
     /**
      * 按当前设置启动本机接收监听和局域网设备发现，启动失败通过 Result 返回。
      *
-     * @param settings 本次启动使用的设备名称、监听端口和接收保存策略；已运行的监听器不会重复创建。
+     * @param settings 本次启动使用的设备名称、监听端口和接收保存策略。
+     * @param shouldRestartCore 是否终止活动会话并重新建立网络资源，普通启动复用现有实例。
      * @return HTTP 监听启动结果；设备标识、端口或网络服务启动失败返回传输领域错误，并清理本次启动资源。
      */
     override suspend fun start(
-        settings: AppSettings
-    ) = networkEngine.start(appSettings = settings)
+        settings: AppSettings,
+        shouldRestartCore: Boolean,
+    ) = networkEngine.start(
+        appSettings = settings,
+        shouldRestartCore = shouldRestartCore,
+    )
 
     /** 停止监听、设备发现和活动传输，并释放引擎持有的网络资源。 */
     override fun stop() = networkEngine.stop()

@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.ui.R
+import com.baidaidai.nativesend.ui.component.common.settings.SettingListItem
 import com.baidaidai.nativesend.ui.component.common.settings.SettingRow
 import com.baidaidai.nativesend.ui.component.common.settings.SettingSwitch
 import com.baidaidai.nativesend.ui.component.common.settings.SettingsGroup
@@ -15,6 +16,7 @@ import com.baidaidai.nativesend.ui.component.common.settings.SettingsGroup
  *
  * @param modifier 应用于设备与网络分组。
  * @param appSettings 已保存的设备信息、网络偏好与接收策略。
+ * @param localIpAddress 系统分配的局域网 IPv4 地址，仅展示，不写入偏好。无地址时为 null。
  * @param onEditAlias 点击设备名称时请求编辑本机显示名称。
  * @param onEditPort 点击网络端口时请求编辑监听端口。
  * @param onUpdateVpnBypassEnabled 用户切换绕过 VPN 开关时提交新的局域网直连偏好。
@@ -24,6 +26,7 @@ import com.baidaidai.nativesend.ui.component.common.settings.SettingsGroup
 fun DeviceNetworkSettings(
     modifier: Modifier = Modifier,
     appSettings: AppSettings,
+    localIpAddress: String?,
     onEditAlias: () -> Unit,
     onEditPort: () -> Unit,
     onUpdateVpnBypassEnabled: (Boolean) -> Unit,
@@ -51,6 +54,15 @@ fun DeviceNetworkSettings(
                     title = "设备名称",
                     subtitle = appSettings.alias,
                     onClick = onEditAlias,
+                )
+
+            },
+            {
+
+                SettingListItem(
+                    iconRes = R.drawable.material_symbols_link,
+                    title = "本机内网 IP",
+                    subtitle = localIpAddress ?: "未连接局域网",
                 )
 
             },
@@ -104,6 +116,7 @@ private fun DeviceNetworkSettingsPreview() {
                 alias = "我的手机",
                 isForegroundServiceEnabled = true,
             ),
+            localIpAddress = "192.168.1.12",
             onEditAlias = {},
             onEditPort = {},
             onUpdateVpnBypassEnabled = {},

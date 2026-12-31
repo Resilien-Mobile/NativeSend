@@ -1,5 +1,6 @@
 package com.baidaidai.nativesend.data.transfer.network
 
+import android.net.ConnectivityManager
 import androidx.test.platform.app.InstrumentationRegistry
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -127,6 +129,22 @@ class LocalSendLanDiscoveryTest {
         assertEquals(!expectsProxy, discoveryNetwork.useSystemRoute)
         assertEquals(expectsProxy, discoveryNetwork.boundWifiRoute != null)
         assertEquals(expectsProxy, discoveryNetwork.localProxy != null)
+
+        // 即使默认网络是 VPN，设置页仍应显示与发现所用物理网卡一致的 IPv4 地址。
+        val localIpAddress = withTimeout(timeMillis = 5_000L) {
+
+            applicationContext
+                .getSystemService(ConnectivityManager::class.java)
+                .observeLocalIpAddress()
+                .map { addressResult ->
+
+                    addressResult.getOrElse { error -> throw AssertionError(error.message) }
+
+                }
+                .first { address -> address != null }
+
+        }
+        assertEquals(requireNotNull(discoveryNetwork.wifiRoute).localAddress.address.hostAddress, localIpAddress)
 
         val httpTransport = LocalSendHttpTransport(
             protocolCodec = LocalSendProtocolCodec(

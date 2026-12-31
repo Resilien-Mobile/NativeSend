@@ -50,11 +50,13 @@ core/di/         shared coroutine scope and dispatcher bindings
 core/result/     domain Result adapter for exception-based platform APIs
 core/notification/ shared host for the active service's approval and status notification
 domain/
+  diagnostic/model/, repository/
   peer/model/
   setting/model/, repository/
   transfer/model/, gateway/
   file/gateway/, notification/gateway/, runtime/gateway/
 data/
+  diagnostic/repository/, module/
   datastore/
   setting/repository/, module/
   transfer/network/, gateway/, module/
@@ -62,7 +64,7 @@ data/
   notification/gateway/, module/
   runtime/gateway/, module/
 application/
-  file/, setting/, transfer/, notification/, runtime/
+  diagnostic/, file/, setting/, transfer/, notification/, runtime/
 ui/
   layout/        NativeSendLayout and NativeSendPlatformEffects
   component/     shared controls and feature-specific components with previews
@@ -90,7 +92,7 @@ The network layer separates these responsibilities:
 
 The sender entry point reads as a sequence of named operations. It delegates byte copying, HTTP resource ownership and state publication rather than embedding those details in one method. Shared UI behavior similarly lives in the permission helpers and screen-error publisher, while each ViewModel retains its own error flow.
 
-Screens collect the flows they display and pass values and callbacks to pure components. The two feature ViewModels access gateways through use cases. Separate platform effects handle activity-result launchers and window changes.
+Screens collect the flows they display and pass values and callbacks to pure components. Feature ViewModels access gateways through use cases. Separate platform effects handle activity-result launchers and window changes.
 
 The Material 3 dependency explicitly uses version `1.5.0` for the public Expressive `LargeFlexibleTopAppBar` API.
 
@@ -100,13 +102,19 @@ The Material 3 dependency explicitly uses version `1.5.0` for the public Express
 
 `NativeSendLayout` applies the system light or dark Material 3 scheme and obtains `NativeSendSettingScreenViewModel` outside `NavDisplay`. It owns the navigation stack, scaffold, top-bar scroll behavior, floating navigation, Snackbar and dialog priority. Each screen receives the matching shared ViewModel.
 
+Settings subscribes to physical Wi-Fi and Ethernet address changes only while visible. The read-only LAN address follows the system interface even when the default route is a VPN or the transfer listener has stopped.
+
+The diagnostic log is a child of Settings. A process-scoped Hilt repository publishes the latest 500 entries in memory. Network components record fixed descriptions, counts, protocol statuses and failure categories. They omit raw exception messages, peer identities, addresses, filenames and request data. The log page can freeze a snapshot while recording continues. Search and level filters apply equally to displayed and copied entries. Confirming a clear discards the snapshot and all levels in the live repository.
+
 The layout uses one `TransferBottomSheet` for outgoing transfers and foreground approval. A shared `TransferProgressColumn` centers the loading indicator above the batch status and wavy progress bar, then replaces it with an animated check mark. Both confirmation sheets center the device icon, nickname and two badges for count and size. The protected stages keep a visible handle with dismissal disabled. Pending requests take priority over other overlays and require an explicit decision. Rejection locks the choice, hides the sheet, then submits the decision for that request even if the exit animation was interrupted. The receiver replaces the pending request and registers its waiting records in one state update. Only a batch accepted in this sheet keeps its progress visible. Its completion check requires every file to be saved, and its ten-second timer uses monotonic time. Automatic saving and notification approvals do not open a progress sheet.
 
 The home ViewModel coordinates share selection, device discovery, sending, approval and completed text actions. The settings ViewModel submits preference changes through use cases. The runtime coordinator owns listener policy and shares network permission state with the UI.
 
+The home status button requests a confirmed restart through `RestartTransferCoreUseCase`. The runtime coordinator serializes the request with permission, visibility and settings changes. The engine releases active sessions, discovery, HTTP clients and the listener under its existing lifecycle lock before rebinding. The selection and foreground service preference survive the restart.
+
 The UI observes existing flows directly. Temporary interactions use `isRefreshing`, the selected peer and a nullable `activeDialog` per feature. The settings ViewModel shares `settingScreenPreferences` eagerly. Its initial `null` distinguishes an outstanding read from loaded defaults.
 
-Each ViewModel publishes errors on its own nullable `SharedFlow` with replay of one item. Two `LaunchedEffect` collectors in `NativeSendLayout` retain independent pending errors. An incoming request takes priority. Explicit acknowledgement clears only the displayed source. Synchronous failures travel through `Result` and asynchronous failures through the runtime event stream.
+The home and settings ViewModels each publish errors on a separate nullable `SharedFlow` with replay of one item. Two `LaunchedEffect` collectors in `NativeSendLayout` retain independent pending errors. An incoming request takes priority. Explicit acknowledgement clears only the displayed source. Synchronous failures travel through `Result` and asynchronous failures through the runtime event stream.
 
 Fallible operations use `com.michael-bull.kotlin-result:kotlin-result:2.3.1`. At platform boundaries `catchingResult` maps recoverable exceptions to domain errors while propagating coroutine cancellation and serious runtime failures. Preferences DataStore `edit` serializes reading the current settings, validation and writing a successful change. Reads retry transient I/O failures with bounded backoff.
 

@@ -15,7 +15,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.baidaidai.nativesend.ui.R
 
 /**
- * 统一设置入口与开关的图标、标题、说明和背景。整行交互由调用方通过修饰符提供。
+ * 统一只读信息、设置入口与开关的图标、标题、说明和背景。整行交互由调用方通过修饰符提供。
  *
  * ```kotlin
  * SettingListItem(
@@ -32,7 +32,7 @@ import com.baidaidai.nativesend.ui.R
  * @param title 设置项名称。
  * @param subtitle 当前值或必要的操作说明。省略时仅显示标题，不为副标题预留空间。
  * @param subtitleMaxLines 说明的最大行数，超出显示省略号，默认完整展示。
- * @param trailingContent 行尾的装饰图标或由整行控制的开关。
+ * @param trailingContent 行尾的装饰图标或由整行控制的开关。只读信息可省略。
  */
 @Composable
 fun SettingListItem(
@@ -41,7 +41,7 @@ fun SettingListItem(
     title: String,
     subtitle: String? = null,
     subtitleMaxLines: Int = Int.MAX_VALUE,
-    trailingContent: @Composable () -> Unit,
+    trailingContent: @Composable (() -> Unit)? = null,
 ) {
 
     ListItem(

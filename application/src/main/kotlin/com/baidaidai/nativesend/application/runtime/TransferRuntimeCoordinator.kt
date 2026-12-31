@@ -58,6 +58,8 @@ class TransferRuntimeCoordinator @Inject constructor(
     private val localNetworkPermissionState = MutableStateFlow(foregroundServiceGateway.hasNetworkPermission())
     val hasLocalNetworkPermission = localNetworkPermissionState.asStateFlow()
     private val runtimeReconciliationRevision = MutableStateFlow(0L)
+    private val mutableIsCoreRestarting = MutableStateFlow(false)
+    val isCoreRestarting = mutableIsCoreRestarting.asStateFlow()
 
     // 前台服务与监听器状态
     private val mutableForegroundServiceRunningState = MutableStateFlow(false)
@@ -151,6 +153,23 @@ class TransferRuntimeCoordinator @Inject constructor(
 
         }
         transferGateway.refresh()
+
+    }
+
+    /**
+     * 在原有生命周期队列中申请一次强制重启，同时到达的请求等待同一轮完成。
+     * 只触发策略重算，不在页面协程中直接操作监听器，也不改变前台接收偏好。
+     *
+     * 示例 `transferRuntimeCoordinator.restartTransferCore()`
+     */
+    suspend fun restartTransferCore() {
+
+        if (mutableIsCoreRestarting.compareAndSet(expect = false, update = true)) {
+
+            runtimeReconciliationRevision.update { revision -> revision + 1 }
+
+        }
+        isCoreRestarting.first { isRestarting -> !isRestarting }
 
     }
 
@@ -309,7 +328,20 @@ class TransferRuntimeCoordinator @Inject constructor(
                 }
                 .collect { transferRuntimeRequest ->
 
-                    syncTransferRuntimeWithLifecycle(transferRuntimeRequest = transferRuntimeRequest)
+                    // 与端口变更、权限回流共用唯一消费者，避免两条路径同时关闭或启动监听器。
+                    val shouldRestartCore = isCoreRestarting.value
+                    try {
+
+                        syncTransferRuntimeWithLifecycle(
+                            transferRuntimeRequest = transferRuntimeRequest,
+                            shouldRestartCore = shouldRestartCore,
+                        )
+
+                    } finally {
+
+                        if (shouldRestartCore) mutableIsCoreRestarting.value = false
+
+                    }
 
                 }
 
@@ -320,10 +352,12 @@ class TransferRuntimeCoordinator @Inject constructor(
     /**
      * 根据一次完整快照同步接收配置、前台服务及监听器，避免页面各自持有服务生命周期。
      *
+     * @param shouldRestartCore 当前轮次是否包含用户确认的强制重启。
      * @param transferRuntimeRequest 同一轮合并得到的完整运行条件，包含网络配置、权限、服务偏好与可见性。
      */
     private suspend fun syncTransferRuntimeWithLifecycle(
-        transferRuntimeRequest: TransferRuntimeRequest
+        transferRuntimeRequest: TransferRuntimeRequest,
+        shouldRestartCore: Boolean,
     ) {
 
         val appSettings = transferRuntimeRequest.appSettings
@@ -353,7 +387,10 @@ class TransferRuntimeCoordinator @Inject constructor(
                 (transferRuntimeRequest.isForegroundServiceRunning || isForegroundServiceStartRequested))
         if (shouldRunTransferListener) {
 
-            startTransferListener(appSettings = appSettings)
+            startTransferListener(
+                appSettings = appSettings,
+                shouldRestartCore = shouldRestartCore,
+            )
 
         } else {
 
@@ -434,14 +471,19 @@ class TransferRuntimeCoordinator @Inject constructor(
     /**
      * 启动接收监听器，记录成功启动的网络配置，并将失败交给全局错误队列。
      *
+     * @param shouldRestartCore 强制释放已经运行的核心，再按本轮配置启动。
      * @param appSettings 本轮监听使用的完整偏好，仅在底层确认运行后记录监听端口与直连偏好。
      */
     private suspend fun startTransferListener(
-        appSettings: AppSettings
+        appSettings: AppSettings,
+        shouldRestartCore: Boolean,
     ) {
 
         transferGateway
-            .start(settings = appSettings)
+            .start(
+                settings = appSettings,
+                shouldRestartCore = shouldRestartCore,
+            )
             .onOk {
 
                 activeTransferNetworkSettings = appSettings.transferNetworkSettings.takeIf {

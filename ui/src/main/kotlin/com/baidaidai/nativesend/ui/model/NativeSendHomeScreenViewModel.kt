@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.baidaidai.nativesend.application.file.AddCharactersUseCase
 import com.baidaidai.nativesend.application.file.ReadReceivedCharactersUseCase
 import com.baidaidai.nativesend.application.file.ResolveSharedUrisUseCase
+import com.baidaidai.nativesend.application.runtime.RestartTransferCoreUseCase
 import com.baidaidai.nativesend.application.runtime.SyncNetworkPermissionUseCase
 import com.baidaidai.nativesend.application.runtime.SyncUiVisibilityUseCase
 import com.baidaidai.nativesend.application.transfer.AbortTransferUseCase
@@ -51,6 +52,7 @@ import kotlinx.coroutines.launch
  *
  * @property resolveSharedUrisUseCase 解析系统或外部分享 URI，分别返回可用文件与解析领域错误。
  * @property addCharactersUseCase 校验整段非空白文字并创建 UTF-8 待发送项目。
+ * @property restartTransferCoreUseCase 在用户确认后重启收发监听与设备发现。
  * @property refreshPeersUseCase 触发本机重新广播并刷新附近设备。
  * @property registerPeerUseCase 使用用户输入的设备地址完成手动发现与注册。
  * @param observeTransferStateUseCase 提供服务运行、附近设备、接收申请和传输记录的独立状态流。
@@ -68,6 +70,7 @@ class NativeSendHomeScreenViewModel @Inject constructor(
     private val resolveSharedUrisUseCase: ResolveSharedUrisUseCase,
     private val addCharactersUseCase: AddCharactersUseCase,
     // 设备发现与连接
+    private val restartTransferCoreUseCase: RestartTransferCoreUseCase,
     private val refreshPeersUseCase: RefreshPeersUseCase,
     private val registerPeerUseCase: RegisterPeerUseCase,
     // 收发控制
@@ -84,6 +87,7 @@ class NativeSendHomeScreenViewModel @Inject constructor(
 ) : ViewModel() {
 
     // 设备发现与页面弹窗
+    val isCoreRestarting = restartTransferCoreUseCase.isCoreRestarting
     val hasLocalNetworkPermission = syncNetworkPermissionUseCase.hasLocalNetworkPermission
     private val mutableIsRefreshing = MutableStateFlow(value = false)
     val isRefreshing = mutableIsRefreshing.asStateFlow()
@@ -376,7 +380,25 @@ class NativeSendHomeScreenViewModel @Inject constructor(
 
     }
 
-    // 设备发现与连接
+    // 传输核心与设备发现
+    /** 只消费当前弹窗的一次确认，等待监听重建完成后反馈结果，待发送清单不受影响。 */
+    fun restartTransferCore() {
+
+        if (!mutableActiveDialog.compareAndSet(
+                expect = HomeScreenDialog.RestartCore,
+                update = null,
+            )
+        ) return
+        if (!ensureLocalNetworkPermission()) return
+        viewModelScope.launch {
+
+            restartTransferCoreUseCase()
+            if (transferState.value.isRunning) mutableHomeScreenMessage.value = "核心已重启"
+
+        }
+
+    }
+
     /** 检查本地网络授权并刷新附近设备，短暂展示刷新中的交互状态。 */
     fun refreshNearbyPeers() {
 

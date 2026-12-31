@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.baidaidai.nativesend.core.result.catchingResult
+import com.baidaidai.nativesend.data.diagnostic.repository.InMemoryDiagnosticLogRepository
+import com.baidaidai.nativesend.domain.diagnostic.model.DiagnosticLogLevel
 import com.baidaidai.nativesend.domain.runtime.error.RuntimeError
 import com.baidaidai.nativesend.domain.runtime.gateway.ForegroundServiceGateway
 import com.github.michaelbull.result.Result
@@ -16,11 +18,13 @@ import javax.inject.Singleton
 /**
  * 适配 Android 本地网络权限和持续接收前台服务的启动、停止入口。
  *
+ * @property diagnosticLogRepository 记录缺少局域网权限和前台服务请求结果。
  * @property context 应用级 Context，用于查询本地网络授权，以及构造并提交显式前台服务启动和停止指令。
  */
 @Singleton
 class ForegroundServiceGatewayImpl @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val diagnosticLogRepository: InMemoryDiagnosticLogRepository,
 ) : ForegroundServiceGateway {
 
     // 本地网络权限检查
@@ -30,12 +34,24 @@ class ForegroundServiceGatewayImpl @Inject constructor(
      *
      * @return Android 37 之前直接返回 true，其余版本返回 ACCESS_LOCAL_NETWORK 当前是否获准；不主动申请权限。
      */
-    override fun hasNetworkPermission(): Boolean =
-        Build.VERSION.SDK_INT < 37 ||
+    override fun hasNetworkPermission(): Boolean {
+
+        val hasPermission = Build.VERSION.SDK_INT < 37 ||
             ContextCompat.checkSelfPermission(
                 context,
                 "android.permission.ACCESS_LOCAL_NETWORK",
             ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+
+            diagnosticLogRepository.record(
+                level = DiagnosticLogLevel.Warning,
+                message = "未授予局域网访问权限，设备发现和传输不可用",
+            )
+
+        }
+        return hasPermission
+
+    }
 
     // 持续接收服务启停
 
@@ -61,6 +77,7 @@ class ForegroundServiceGatewayImpl @Inject constructor(
         )
 
     }
+        .recordServiceRequest(action = "启动")
 
     /**
      * 请求系统停止持续接收服务，并将平台停止异常转换为运行时领域错误。
@@ -79,6 +96,21 @@ class ForegroundServiceGatewayImpl @Inject constructor(
     ) {
 
         context.stopService(createForegroundTransferServiceIntent())
+        Unit
+
+    }
+        .recordServiceRequest(action = "停止")
+
+    /** 这里只记录系统是否接受启停请求，服务真实状态仍由生命周期回调提供。 */
+    private fun Result<Unit, RuntimeError>.recordServiceRequest(
+        action: String,
+    ): Result<Unit, RuntimeError> {
+
+        diagnosticLogRepository.record(
+            level = if (isOk) DiagnosticLogLevel.Debug else DiagnosticLogLevel.Error,
+            message = if (isOk) "已请求${action}前台服务" else "无法请求${action}前台服务",
+        )
+        return this
 
     }
 
