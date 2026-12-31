@@ -33,12 +33,15 @@ fun SettingScreen(
         .value ?: return
     val isForegroundServiceRunning by nativeSendSettingScreenViewModel.isForegroundServiceRunning
         .collectAsStateWithLifecycle()
+    val localIpAddress by nativeSendSettingScreenViewModel.localIpAddress
+        .collectAsStateWithLifecycle()
 
     ScreenContent(contentPadding = contentPadding) {
 
         // 设备身份、网络与接收权限
         DeviceNetworkSettings(
             appSettings = settingScreenPreferences,
+            localIpAddress = localIpAddress,
             onEditAlias = {
 
                 nativeSendSettingScreenViewModel.showDialog(dialog = SettingScreenDialog.Alias)

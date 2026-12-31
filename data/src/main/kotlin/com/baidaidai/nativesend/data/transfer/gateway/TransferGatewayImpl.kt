@@ -1,10 +1,14 @@
 package com.baidaidai.nativesend.data.transfer.gateway
 
+import android.content.Context
+import android.net.ConnectivityManager
 import com.baidaidai.nativesend.data.transfer.network.NetworkEngine
+import com.baidaidai.nativesend.data.transfer.network.observeLocalIpAddress
 import com.baidaidai.nativesend.domain.peer.model.Peer
 import com.baidaidai.nativesend.domain.setting.model.AppSettings
 import com.baidaidai.nativesend.domain.transfer.gateway.TransferGateway
 import com.baidaidai.nativesend.domain.transfer.model.SharedFile
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -12,11 +16,15 @@ import javax.inject.Singleton
  * 将应用层传输契约映射到网络引擎门面，统一暴露状态、接收事件和领域结果。
  *
  * @property networkEngine 全应用共享的网络引擎，管理设备发现、传输会话和接收监听。
+ * @param context 提供系统连接管理器，地址观察不依赖网络引擎是否启动。
  */
 @Singleton
 class TransferGatewayImpl @Inject constructor(
     private val networkEngine: NetworkEngine,
+    @ApplicationContext context: Context,
 ) : TransferGateway {
+
+    private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
 
     // 实时状态与独立事件流
 
@@ -26,6 +34,13 @@ class TransferGatewayImpl @Inject constructor(
      * @return 网络引擎的只读 StateFlow，订阅后立即获得当前监听、设备、审批和逐文件进度快照。
      */
     override fun observeTransferState() = networkEngine.transferState
+
+    /**
+     * 仅在收集期间订阅物理局域网变化，不申请连接或绑定套接字。
+     *
+     * @return 本机局域网 IPv4 地址，断开时为 null，监听注册失败时返回传输错误。
+     */
+    override fun observeLocalIpAddress() = connectivityManager.observeLocalIpAddress()
 
     /**
      * 暴露文件提交完成事件，用于触发接收通知；不会重放历史传输状态。

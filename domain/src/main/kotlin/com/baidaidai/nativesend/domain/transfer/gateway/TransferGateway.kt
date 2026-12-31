@@ -30,6 +30,17 @@ interface TransferGateway {
     fun observeTransferState(): StateFlow<TransferState>
 
     /**
+     * 在订阅期间观察本机 Wi-Fi 或以太网的 IPv4 地址，不依赖接收监听器，不改变默认路由。
+     *
+     * ```kotlin
+     * val localIpAddresses = transferGateway.observeLocalIpAddress()
+     * ```
+     *
+     * @return 有可用地址时返回该地址，没有时返回 null。无法注册网络监听时返回 [TransferError]。
+     */
+    fun observeLocalIpAddress(): Flow<Result<String?, TransferError>>
+
+    /**
      * 观察文件成功保存后的单次事件。由运行时协调器统一消费，再分发给前台和通知。
      * 额外收集者会分走事件，可能导致操作提示或完成通知缺失。
      *
