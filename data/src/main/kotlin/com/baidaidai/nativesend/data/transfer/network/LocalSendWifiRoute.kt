@@ -1,6 +1,7 @@
 package com.baidaidai.nativesend.data.transfer.network
 
 import android.net.LinkAddress
+import android.net.LinkProperties
 import android.net.Network
 import java.net.HttpURLConnection
 import java.net.Inet4Address
@@ -10,7 +11,7 @@ import java.net.URL
 import java.nio.ByteBuffer
 
 /**
- * 一次 Wi-Fi 连接的直连范围。仅用于明确启用绕过 VPN 的局域网发现、注册与传输。
+ * 一次 Wi-Fi 连接的局域网范围。普通网络仅用于确定发现范围，显式授权直连后才用于绑定请求。
  *
  * @property network Android 向本应用提供的非 VPN Wi-Fi 网络，丢失后不再用于新请求。
  * @property localAddress 此网络上的 IPv4 地址和实际前缀长度，不假定家用路由器使用 /24。
@@ -94,5 +95,23 @@ internal data class LocalSendWifiRoute(
         return network.openConnection(url, Proxy.NO_PROXY) as HttpURLConnection
 
     }
+
+}
+
+/** 统一从默认网络与 Wi-Fi 回调提取私网发现所需的接口和 IPv4 前缀。 */
+internal fun LinkProperties.toWifiRoute(
+    network: Network,
+): LocalSendWifiRoute? {
+
+    val localAddress = linkAddresses.firstOrNull { linkAddress ->
+
+        linkAddress.address is Inet4Address && !linkAddress.address.isLoopbackAddress && linkAddress.prefixLength > 0
+
+    } ?: return null
+    return LocalSendWifiRoute(
+        network = network,
+        localAddress = localAddress,
+        interfaceName = interfaceName ?: return null,
+    )
 
 }

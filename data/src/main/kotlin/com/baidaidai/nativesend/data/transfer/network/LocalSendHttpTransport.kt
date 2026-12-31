@@ -227,7 +227,7 @@ internal class LocalSendHttpTransport(
 
                     registerPeerWithDeviceInfo(
                         targetPeer = targetPeer,
-                        registrationRoute = selectedRoute.wifiRoute,
+                        registrationRoute = selectedRoute,
                     )
 
                 }
@@ -314,12 +314,12 @@ internal class LocalSendHttpTransport(
      * 向选定地址发送设备信息，使用协议返回的设备标识更新发现结果。
      *
      * @param targetPeer 发现或手动输入的目标地址和监听端口。
-     * @param registrationRoute 仅限直连或系统网络，自动回应组播不主动使用代理。
+     * @param registrationRoute 沿用本轮确认设备身份的完整路径，包括 VPN 回环代理。
      * @return 注册成功返回对端信息；连接失败、非成功状态或响应不符合协议时返回领域错误。
      */
     suspend fun registerPeerWithDeviceInfo(
         targetPeer: Peer,
-        registrationRoute: LocalSendWifiRoute? = wifiRoute?.takeIf { it.containsPeer(host = targetPeer.ip) },
+        registrationRoute: LocalSendHttpRoute,
     ): Result<Peer, TransferError> = catchingResult(mapError = ::createConnectionError) {
 
         val registrationRequest = HttpRequestBuilder()
@@ -332,6 +332,13 @@ internal class LocalSendHttpTransport(
                     ),
                 )
                 method = HttpMethod.Post
+                timeout {
+
+                    connectTimeoutMillis = 2_000L
+                    socketTimeoutMillis = 3_000L
+                    requestTimeoutMillis = 5_000L
+
+                }
                 setBody(
                     body = TextContent(
                         text = protocolCodec
@@ -342,16 +349,19 @@ internal class LocalSendHttpTransport(
                 )
 
             }
-        requireSharedHttpClient(wifiRoute = registrationRoute)
-            .execute(httpRequest = registrationRequest) { response ->
+        executePeerRequest(
+            httpRoute = registrationRoute,
+            httpRequest = registrationRequest,
+        ) { response ->
 
-                decodePeerResponse(
-                    response = response,
-                    targetPeer = targetPeer,
-                    isProxyProbe = false,
-                )
+            decodePeerResponse(
+                response = response,
+                targetPeer = targetPeer,
+                isProxyProbe = registrationRoute.openProxyConnection != null,
+            )
 
-            }
+        }
+            .flatten()
 
     }
         .flatten()
@@ -464,6 +474,23 @@ internal class LocalSendHttpTransport(
     }
 
     // 共享客户端生命周期
+    /**
+     * 网络回调可以为同一网卡重建等值快照。代理的请求校验使用引用身份，因此发现和发送必须
+     * 共用客户端实际持有的对象，避免代理延迟就绪时将有效的 Wi-Fi 误判为已断开。
+     *
+     * @param network 最新发现网络。为空时释放旧的直连客户端。
+     * @return 使用当前客户端链路身份的快照，系统路径保留原网段且不绑定客户端。
+     */
+    fun updateDiscoveryNetwork(
+        network: LocalSendDiscoveryNetwork?,
+    ): LocalSendDiscoveryNetwork? {
+
+        updateWifiRoute(nextRoute = network?.boundWifiRoute)
+        if (network == null || network.useSystemRoute) return network
+        return network.copy(wifiRoute = wifiRoute)
+
+    }
+
     /** 由网络引擎在生命周期锁内调用，同一轮监听只分配一个 HTTP 客户端。 */
     fun openPeerConnections() {
 

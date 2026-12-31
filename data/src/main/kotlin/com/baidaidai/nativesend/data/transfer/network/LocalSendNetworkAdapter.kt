@@ -2,10 +2,10 @@ package com.baidaidai.nativesend.data.transfer.network
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.baidaidai.nativesend.domain.peer.model.Peer
-import com.baidaidai.nativesend.domain.setting.model.DEFAULT_LISTEN_PORT
 import com.baidaidai.nativesend.domain.transfer.error.TransferError
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
@@ -20,14 +20,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flatMapMerge
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
@@ -52,15 +48,15 @@ internal class LocalSendNetworkAdapter @Inject constructor(
      * 关闭开关时只响应系统网络变化。检测到 VPN 后跳过 DNS，否则由 Fake-IP 决定是否观察 Wi-Fi。
      *
      * @param isVpnBypassEnabled 当前监听周期的用户授权。
-     * @return 可用的局域网快照，null 表示系统路径。切换默认网络时仍会通知发现组件。
+     * @return 发现范围与实际绑定路径。普通 Wi-Fi 仍能发现同网段设备，所有连接沿用系统路由。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeRoutes(
         isVpnBypassEnabled: Boolean,
-    ): Flow<LocalSendWifiRoute?> {
+    ): Flow<LocalSendDiscoveryNetwork> {
 
         val networkChanges = observeDefaultNetworkChanges()
-        if (!isVpnBypassEnabled) return networkChanges.map { null }
+        if (!isVpnBypassEnabled) return networkChanges.map { resolveDiscoveryNetwork(boundWifiRoute = null) }
         return combine(networkChanges, observeSystemVpnStatus()) { _, isVpnConnected ->
 
             isVpnConnected
@@ -72,68 +68,104 @@ internal class LocalSendNetworkAdapter @Inject constructor(
                 isVpnConnected || isDefaultNetworkVpn() || fakeIpDnsDetector.isFakeIpDetected()
 
             }
-            .distinctUntilChanged { previous, current -> previous && current }
             .flatMapLatest { shouldObserveWifi ->
 
                 if (shouldObserveWifi) observeWifiRoute() else flowOf(null)
 
             }
+            .map { wifiRoute -> resolveDiscoveryNetwork(boundWifiRoute = wifiRoute) }
+
+    }
+
+    /** 将系统默认网段和用户授权的直连范围分开，VPN 虚拟网卡不能作为普通 Wi-Fi 发现范围。 */
+    private fun resolveDiscoveryNetwork(
+        boundWifiRoute: LocalSendWifiRoute?,
+    ): LocalSendDiscoveryNetwork {
+
+        val defaultNetwork = connectivityManager.activeNetwork
+        return LocalSendDiscoveryNetwork(
+            defaultNetwork = defaultNetwork,
+            wifiRoute = boundWifiRoute ?: defaultNetwork?.let { network -> resolveDefaultWifi(network = network) },
+            useSystemRoute = boundWifiRoute == null,
+            localProxy = if (boundWifiRoute == null) null else vpnProxyAdapter.getLocalProxy(),
+        )
+
+    }
+
+    /** 关闭直连时只允许在当前默认的非 VPN Wi-Fi 子网内补充发现。 */
+    private fun resolveDefaultWifi(
+        network: Network,
+    ): LocalSendWifiRoute? {
+
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return null
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        ) return null
+        return connectivityManager
+            .getLinkProperties(network)
+            ?.toWifiRoute(network = network)
+
+    }
+
+    /** 复核网络回调防抖期间的默认网络与 VPN 代理，防止向新链路上同地址的其他设备发送资料。 */
+    fun isCurrentNetwork(
+        discoveryNetwork: LocalSendDiscoveryNetwork,
+    ): Boolean {
+
+        if (connectivityManager.activeNetwork != discoveryNetwork.defaultNetwork) return false
+        val wifiRoute = discoveryNetwork.wifiRoute ?: return false
+        val properties = connectivityManager.getLinkProperties(wifiRoute.network) ?: return false
+        if (wifiRoute.localAddress !in properties.linkAddresses) return false
+        return discoveryNetwork.useSystemRoute || vpnProxyAdapter.getLocalProxy() == discoveryNetwork.localProxy
 
     }
 
     /**
-     * 组播受限时，通过当前 VPN 的本机代理查找 LocalSend。只请求默认端口的设备信息。
-     * 网络重建和主动刷新允许发现新地址，周期保鲜只询问快过期的已知设备。
+     * 为同一轮发现固定网络范围和连接方式。系统阻止直连时只使用当前 VPN 声明的本机代理。
      *
-     * @param wifiRoute 已经用户授权的私网快照，没有合适的网络时不发请求。
+     * @param discoveryNetwork 最近一次网络回调确定的 Wi-Fi 网段与代理。
      * @param knownPeers 当前网络下已发现的设备。
-     * @param shouldFindNewPeers 是否允许补充未知设备。
-     * @param fetchPeerInfo 只执行无正文的短时 GET /info。没有可用的 LocalSend 服务时返回 null。
-     * @return 通过协议和端点校验的设备，按响应顺序发布。取消收集会取消在途请求。
+     * @param localFingerprint 本机标识，用于忽略自身响应。
+     * @param shouldFindNewPeers 是否允许发现新设备。
+     * @param fetchPeerInfo 只执行无正文的 GET /info。
+     * @param registerPeer 向已核验端点回传本机公开信息。
+     * @return 已通过协议和端点校验的对端。没有可用的局域网时不发出请求。
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     fun discoverHttpPeers(
-        wifiRoute: LocalSendWifiRoute,
+        discoveryNetwork: LocalSendDiscoveryNetwork,
         knownPeers: List<Peer>,
+        localFingerprint: String,
         shouldFindNewPeers: Boolean,
         fetchPeerInfo: suspend (Peer, LocalSendHttpRoute) -> Peer?,
+        registerPeer: suspend (Peer, LocalSendHttpRoute) -> Result<Peer, TransferError>,
     ): Flow<Peer> {
 
-        if (!vpnProxyAdapter.hasLocalProxy()) return emptyFlow()
+        val wifiRoute = discoveryNetwork.wifiRoute ?: return emptyFlow()
+        if (wifiRoute.isBlocked && discoveryNetwork.localProxy == null) return emptyFlow()
+        return discoverLocalSendPeers(
+            addresses = wifiRoute.localDiscoveryAddresses(),
+            knownPeers = knownPeers,
+            localFingerprint = localFingerprint,
+            shouldFindNewPeers = shouldFindNewPeers,
+            resolveRoute = { targetPeer ->
 
-        // 普通公告持续更新的设备无需重复探测。只在过期前的最后一分钟检查仍在线的设备。
-        val renewalDeadline = System.currentTimeMillis() - (LOCAL_SEND_PEER_EXPIRATION_MILLIS - 60_000L)
-        val peersByAddress = knownPeers
-            .filter { peer -> peer.port == DEFAULT_LISTEN_PORT }
-            .associateBy { peer -> peer.ip }
-        return wifiRoute
-            .localDiscoveryAddresses()
-            .filter { address ->
+                when {
 
-                val peer = peersByAddress[address]
-                if (peer == null) shouldFindNewPeers else peer.lastSeen <= renewalDeadline
-
-            }
-            .asFlow()
-            .flatMapMerge(concurrency = 8) { address ->
-
-                flow {
-
-                    val targetPeer = peersByAddress[address] ?: Peer(
-                        fingerprint = "",
-                        alias = address,
-                        ip = address,
-                    )
-                    val route = vpnProxyAdapter.resolveRoute(
+                    connectivityManager.activeNetwork != discoveryNetwork.defaultNetwork -> null
+                    discoveryNetwork.useSystemRoute -> LocalSendHttpRoute(wifiRoute = null)
+                    discoveryNetwork.localProxy != null -> vpnProxyAdapter.resolveRoute(
                         wifiRoute = wifiRoute,
                         targetPeer = targetPeer,
-                    ) ?: return@flow
-                    val peer = fetchPeerInfo(targetPeer, route) ?: return@flow
-                    if (peer.matchesEndpoint(targetPeer = targetPeer)) emit(peer)
+                    )
+                    else -> LocalSendHttpRoute(wifiRoute = wifiRoute)
 
                 }
 
-            }
+            },
+            fetchPeerInfo = fetchPeerInfo,
+            isNetworkCurrent = { isCurrentNetwork(discoveryNetwork = discoveryNetwork) },
+            registerPeer = registerPeer,
+        )
 
     }
 
@@ -204,12 +236,6 @@ internal class LocalSendNetworkAdapter @Inject constructor(
         return Ok(value = proxyRoute.copy(verifiedPeer = proxyPeer))
 
     }
-
-    /** 设备标识仅用于核对发现结果，不作为 HTTP 对端的加密身份证明。 */
-    private fun Peer.matchesEndpoint(
-        targetPeer: Peer,
-    ): Boolean = ip == targetPeer.ip && port == targetPeer.port && fingerprint.isNotBlank() &&
-        (targetPeer.fingerprint.isBlank() || fingerprint == targetPeer.fingerprint)
 
     /** 拒绝依据不同的设备回复继续提交传输清单。 */
     private fun deviceMismatch(): TransferError = TransferError(

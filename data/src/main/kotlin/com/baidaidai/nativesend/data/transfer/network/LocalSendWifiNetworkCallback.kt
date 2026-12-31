@@ -3,7 +3,6 @@ package com.baidaidai.nativesend.data.transfer.network
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
-import java.net.Inet4Address
 
 /**
  * 仅在用户开启绕过 VPN 时观察非 VPN 的 Wi-Fi 网络。候选网络由 Android 回调线程串行维护。
@@ -25,23 +24,14 @@ internal class LocalSendWifiNetworkCallback(
         linkProperties: LinkProperties,
     ) {
 
-        val interfaceName = linkProperties.interfaceName
-        val localAddress = linkProperties.linkAddresses.firstOrNull { linkAddress ->
-
-            linkAddress.address is Inet4Address && !linkAddress.address.isLoopbackAddress && linkAddress.prefixLength > 0
-
-        }
-        if (interfaceName == null || localAddress == null) {
+        val wifiRoute = linkProperties.toWifiRoute(network = network)
+        if (wifiRoute == null) {
 
             availableRoutes.remove(network)
 
         } else {
 
-            availableRoutes[network] = LocalSendWifiRoute(
-                network = network,
-                localAddress = localAddress,
-                interfaceName = interfaceName,
-            )
+            availableRoutes[network] = wifiRoute
 
         }
         publishAvailableRoute()
